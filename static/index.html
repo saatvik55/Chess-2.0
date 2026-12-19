@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chess 2.0: Gilded Gambit</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <div class="bg-grid" aria-hidden="true"></div>
+    <div id="vignette" class="vignette" aria-hidden="true"></div>
+
+    <!-- Center-screen dramatic flash (Gaslight Signal / Real Blunder / Trap Flip) -->
+    <div id="flash-overlay" class="flash-overlay hidden" aria-live="assertive">
+      <div class="flash-content">
+        <span id="flash-badge" class="flash-badge">ALERT</span>
+        <h2 id="flash-title">BLUNDER DETECTED</h2>
+        <p id="flash-subtitle"></p>
+      </div>
+    </div>
+
+    <!-- Quick card cast banner -->
+    <div id="card-cast-banner" class="card-cast-banner hidden" aria-live="polite">
+      <span id="cast-icon" class="cast-icon">✦</span>
+      <div>
+        <div id="cast-kicker" class="cast-kicker">CARD PLAYED</div>
+        <strong id="cast-name">Tax Collector</strong>
+        <p id="cast-desc"></p>
+      </div>
+    </div>
+
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">♛</span>
+        <div>
+          <h1>Gilded Gambit</h1>
+          <p class="subtitle">Chess 2.0 · Momentum &amp; Bluff</p>
+        </div>
+      </div>
+
+      <form id="join-form" class="controls-row">
+        <label class="control">
+          <span>Room</span>
+          <input id="room-input" type="text" value="gambit-1" maxlength="32" required />
+        </label>
+        <label class="control">
+          <span>Role</span>
+          <select id="role-select">
+            <option value="white">White</option>
+            <option value="black">Black</option>
+            <option value="spectator">Spectator</option>
+          </select>
+        </label>
+        <label class="control">
+          <span>Persona</span>
+          <select id="persona-select">
+            <option value="esports_caster">Esports Caster</option>
+            <option value="gaslight_coach">Gaslight Coach</option>
+            <option value="disappointed_dad">Disappointed Dad</option>
+          </select>
+        </label>
+        <label class="control">
+          <span>Tone</span>
+          <select id="tone-select">
+            <option value="hype_coach">Hype Coach</option>
+            <option value="banter">Banter</option>
+            <option value="gaslight_chaos">Gaslight Chaos</option>
+          </select>
+        </label>
+        <button id="mute-btn" type="button" class="btn btn-ghost" aria-pressed="false" title="Toggle Audio">
+          🔊 On
+        </button>
+        <button id="join-btn" type="submit" class="btn btn-primary">
+          Join Match
+        </button>
+      </form>
+
+      <div class="status-pill" id="connection-status">
+        <span class="dot offline"></span>
+        <span id="status-text">Offline</span>
+      </div>
+    </header>
+
+    <main id="arena" class="arena">
+      <!-- Board Column -->
+      <section class="board-column">
+        <div id="opp-strip" class="player-strip opponent-strip">
+          <div class="strip-meta">
+            <strong id="opp-label">Opponent</strong>
+            <span id="opp-turn-badge" class="badge hidden">Opponent's Turn</span>
+            <span id="opp-forced-badge" class="badge badge-warn hidden"></span>
+          </div>
+          <div class="strip-right">
+            <div class="mini-momentum" title="Opponent Momentum">
+              <span class="mini-label">⚡ <strong id="opp-momentum-num">0</strong>/5</span>
+              <div class="pips" id="opp-pips"></div>
+            </div>
+            <div id="opp-trap-slot" class="trap-slot" title="Opponent Face-Down Trap Slot">
+              <span class="trap-icon">🂠</span>
+              <span id="opp-trap-label">No Trap</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="turn-bar" id="turn-bar">
+          <span id="turn-bar-text">Join a room to begin the gambit</span>
+          <span id="turn-bar-meta" class="turn-meta">Turn 0</span>
+        </div>
+
+        <div class="board-wrap">
+          <div id="chessboard" class="chessboard" role="grid" aria-label="Chessboard"></div>
+
+          <div id="targeting-banner" class="floating-banner target-banner hidden">
+            🛡 Click a friendly non-King piece to shield <span>(Esc to cancel)</span>
+          </div>
+          <div id="smoke-banner" class="floating-banner smoke-banner hidden">
+            🌫 Smoke Bomb active — last move is hidden in fog!
+          </div>
+          <div id="forced-banner" class="floating-banner forced-banner hidden"></div>
+        </div>
+
+        <div id="self-hud" class="player-hud">
+          <div class="hud-top">
+            <div class="strip-meta">
+              <strong id="self-label">You</strong>
+              <span id="self-turn-badge" class="badge badge-gold hidden">Your Turn</span>
+              <span id="self-forced-badge" class="badge badge-warn hidden"></span>
+              <span id="self-shield-badge" class="badge badge-shield hidden"></span>
+            </div>
+            <div class="hud-right">
+              <div id="self-trap-slot" class="trap-slot self-trap">
+                <span class="trap-icon">🂠</span>
+                <span id="self-trap-label">Trap Empty</span>
+              </div>
+              <div class="momentum-box" id="momentum-box">
+                <div class="momentum-float-anchor" id="momentum-floats"></div>
+                <span class="momentum-label">⚡ Momentum <strong id="momentum-count">0/5</strong></span>
+                <div class="pips" id="self-pips"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hand-section">
+            <div class="hand-header">
+              <span>Rule Breaker Hand <small id="hand-count">(0/3)</small></span>
+              <small id="card-mode-hint">Click a card to inspect, play, or arm as a trap.</small>
+            </div>
+            <div id="card-hand" class="card-hand fanned">
+              <div class="empty-hand">Waiting for opening deal…</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sidebar: Broadcast Ticker + Crowd SFX + Quick Log -->
+      <aside class="sidebar">
+        <section class="panel ticker-panel">
+          <div class="panel-header">
+            <h2>Live Broadcast</h2>
+            <span id="llm-budget" class="pill-small" title="Live Gemini API calls used this match">AI 0/10</span>
+          </div>
+          <div id="commentary-feed" class="commentary-feed" aria-live="polite">
+            <div class="ticker-item mood-calm">
+              <div class="ticker-meta">
+                <span class="persona-badge">OFFICIAL REF</span>
+                <span class="mood-pill">READY</span>
+              </div>
+              <p>Welcome to <strong>Gilded Gambit</strong>. Play bold, spring traps, and blame the engine.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel sfx-panel">
+          <div class="panel-header">
+            <h2>Crowd SFX</h2>
+            <span id="spectator-count" class="pill-small">0 watching</span>
+          </div>
+          <div class="sfx-grid">
+            <button type="button" class="btn sfx-btn" data-sfx="vine_boom">💥 Vine Boom</button>
+            <button type="button" class="btn sfx-btn" data-sfx="airhorn">📢 Airhorn</button>
+            <button type="button" class="btn sfx-btn" data-sfx="cricket">🦗 Cricket</button>
+          </div>
+        </section>
+
+        <section class="panel info-panel">
+          <div class="panel-header">
+            <h2>Action Feed</h2>
+            <span id="turn-counter" class="pill-small">Move 0</span>
+          </div>
+          <div id="event-log" class="event-log"></div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- Draft Modal -->
+    <div id="draft-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="draft-title">
+      <div class="modal-card draft-modal-card">
+        <span class="flash-badge badge-gold-bg">DRAFT OFFER</span>
+        <h2 id="draft-title">Choose Your Weapon</h2>
+        <p id="draft-subtitle">Add 1 Rule Breaker card to your hand.</p>
+        <div id="draft-options" class="draft-options"></div>
+        <div id="discard-section" class="discard-section hidden">
+          <p class="discard-label">Hand full (3/3) — pick 1 card to discard:</p>
+          <div id="discard-options" class="discard-options"></div>
+        </div>
+        <div class="modal-actions">
+          <button id="draft-confirm-btn" type="button" class="btn btn-primary" disabled>Claim Card</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Game Over Modal -->
+    <div id="gameover-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
+      <div class="modal-card">
+        <span class="flash-badge badge-gold-bg">MATCH COMPLETE</span>
+        <h2 id="gameover-title">Game Over</h2>
+        <p id="gameover-result">Match complete.</p>
+        <div class="gameover-stats">
+          <div class="stat-tile">
+            <span class="stat-label">Biggest Choke</span>
+            <strong id="stat-choke">—</strong>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Traps Flipped</span>
+            <strong id="stat-traps">0</strong>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Most Chaotic</span>
+            <strong id="stat-card">None</strong>
+          </div>
+        </div>
+        <div class="modal-actions gameover-actions">
+          <button id="rematch-btn" type="button" class="btn btn-primary">↻ Rematch</button>
+          <a id="poster-link" class="btn" href="/api/poster/gambit-1" target="_blank" rel="noopener">
+            ⬇ Download Verdict Poster
+          </a>
+        </div>
+      </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

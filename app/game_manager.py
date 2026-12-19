@@ -1,0 +1,848 @@
+"""In-memory room registry, turn flow, traps, drafts, and WebSocket broadcasting."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import chess
+from fastapi import WebSocket
+
+from app.cards import (
+    apply_draft_pick,
+    apply_momentum_gain,
+    calculate_defender_comeback,
+    calculate_move_momentum,
+    clear_turn_effects,
+    create_draft_offer,
+    deal_starting_hand,
+    execute_card_effect,
+    get_hidden_trap_view,
+    is_move_allowed_by_effects,
+    place_trap,
+    play_card,
+    pop_triggered_trap,
+    should_trigger_draft,
+)
+from app.commentator import MAX_LLM_CALLS_PER_GAME, Commentator
+from app.engine import ChessEngine
+from app.models import (
+    CardId,
+    ColorSide,
+    DraftOffer,
+    EventType,
+    MoveEvent,
+    PersonaId,
+    PlayerState,
+    ToneMode,
+    WSMessageType,
+    WSServerMessage,
+)
+from app.poster import PosterStats
+from app.voice import VoiceService
+
+logger = logging.getLogger(__name__)
+
+ALLOWED_SPECTATOR_SFX: frozenset[str] = frozenset({"vine_boom", "airhorn", "cricket"})
+SPECTATOR_SFX_COOLDOWN_SECONDS = 1.5
+
+
+def _piece_type_from_symbol(symbol: str | None) -> chess.PieceType | None:
+    if symbol is None:
+        return None
+    piece = chess.Piece.from_symbol(symbol)
+    return piece.piece_type
+
+
+@dataclass
+class GameRoom:
+    """State container for a single Chess 2.0: Gilded Gambit match."""
+
+    room_id: str
+    board: chess.Board = field(default_factory=chess.Board)
+    players: dict[str, PlayerState] = field(default_factory=dict)
+    player_id_to_color: dict[str, ColorSide] = field(default_factory=dict)
+    pending_drafts: dict[str, DraftOffer] = field(default_factory=dict)
+    turn_number: int = 0
+    llm_calls_used: int = 0
+    biggest_choke: MoveEvent | None = None
+    traps_triggered: int = 0
+    cards_played: list[CardId] = field(default_factory=list)
+    last_commentary_text: str | None = None
+    last_move_eval: float | None = None
+    last_move_uci: str | None = None
+    last_taxed_ply: int | None = None
+    last_move_mover_gain: int = 0
+    last_move_defender_gain: int = 0
+    last_move_card_altered: bool = False
+    connections: dict[str, WebSocket] = field(default_factory=dict)
+    spectator_ids: set[str] = field(default_factory=set)
+    sfx_last_sent: dict[str, float] = field(default_factory=dict)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def __post_init__(self) -> None:
+        if not self.players:
+            self.players = {
+                ColorSide.WHITE.value: PlayerState(
+                    player_id="pending-white",
+                    color=ColorSide.WHITE,
+                    hand=deal_starting_hand(),
+                ),
+                ColorSide.BLACK.value: PlayerState(
+                    player_id="pending-black",
+                    color=ColorSide.BLACK,
+                    hand=deal_starting_hand(),
+                ),
+            }
+
+    def color_to_move(self) -> ColorSide:
+        return ColorSide.WHITE if self.board.turn == chess.WHITE else ColorSide.BLACK
+
+    def get_opponent_color(self, color: ColorSide) -> ColorSide:
+        return ColorSide.BLACK if color == ColorSide.WHITE else ColorSide.WHITE
+
+    def state_view_for(self, viewer_id: str) -> dict[str, Any]:
+        """Serialize room state without leaking hidden hands or face-down trap IDs."""
+        viewer_color = self.player_id_to_color.get(viewer_id)
+        players_view: dict[str, Any] = {}
+        for side_key, state in self.players.items():
+            is_owner = viewer_color is not None and state.color == viewer_color
+            trap_view = get_hidden_trap_view(state).model_dump(mode="json")
+            if is_owner:
+                players_view[side_key] = {
+                    **state.model_dump(mode="json"),
+                    "trap_view": trap_view,
+                }
+            else:
+                players_view[side_key] = {
+                    "player_id": state.player_id,
+                    "color": state.color.value,
+                    "hand_count": len(state.hand),
+                    "momentum": state.momentum,
+                    "trap_view": trap_view,
+                    "shielded_square": state.shielded_square,
+                    "forced_piece_type": state.forced_piece_type,
+                    "persona": state.persona.value,
+                    "tone": state.tone.value,
+                    "muted": state.muted,
+                    "text_only": state.text_only,
+                    "tilt_score": state.tilt_score,
+                }
+
+        viewer_state = (
+            self.players[viewer_color.value] if viewer_color is not None else None
+        )
+        hide_last_move = bool(
+            viewer_state is not None and viewer_state.smoke_hidden_last_move
+        )
+
+        return {
+            "room_id": self.room_id,
+            "fen": self.board.fen(),
+            "turn": self.color_to_move().value,
+            "turn_number": self.turn_number,
+            "move_count": len(self.board.move_stack),
+            "last_move_card_altered": self.last_move_card_altered,
+            "last_taxed_ply": self.last_taxed_ply,
+            "is_check": self.board.is_check(),
+            "is_game_over": self.board.is_game_over(),
+            "last_move_uci": None if hide_last_move else self.last_move_uci,
+            "llm_calls_used": self.llm_calls_used,
+            "players": players_view,
+            "spectator_count": len(self.spectator_ids),
+            "traps_triggered": self.traps_triggered,
+            "most_chaotic_card": self.most_chaotic_card_label(),
+            "biggest_choke": (
+                self.biggest_choke.model_dump(mode="json")
+                if self.biggest_choke is not None
+                else None
+            ),
+        }
+
+    def most_chaotic_card_label(self) -> str:
+        if not self.cards_played:
+            return "None"
+        top_card, _count = Counter(self.cards_played).most_common(1)[0]
+        return top_card.value.replace("_", " ").title()
+
+
+class GameManager:
+    """Coordinates rooms, move/card execution, traps, drafts, and async broadcasts."""
+
+    def __init__(
+        self,
+        engine: ChessEngine,
+        commentator: Commentator,
+        voice: VoiceService | None = None,
+    ) -> None:
+        self._engine = engine
+        self._commentator = commentator
+        self._voice = voice
+        self._rooms: dict[str, GameRoom] = {}
+        self._bg_tasks: set[asyncio.Task[None]] = set()
+
+    def get_or_create_room(self, room_id: str) -> GameRoom:
+        room = self._rooms.get(room_id)
+        if room is None:
+            room = GameRoom(room_id=room_id)
+            self._rooms[room_id] = room
+        return room
+
+    def get_room(self, room_id: str) -> GameRoom | None:
+        return self._rooms.get(room_id)
+
+    async def connect(
+        self,
+        room_id: str,
+        player_id: str,
+        role: Literal["player", "spectator"],
+        websocket: WebSocket,
+        *,
+        preferred_color: ColorSide | None = None,
+    ) -> GameRoom:
+        """Accept a WebSocket connection and seat as White, Black, or spectator."""
+        await websocket.accept()
+        room = self.get_or_create_room(room_id)
+        async with room.lock:
+            room.connections[player_id] = websocket
+            if role == "player":
+                if player_id not in room.player_id_to_color:
+                    chosen_seat: ColorSide | None = None
+                    if preferred_color is not None:
+                        seat_owner = room.players[preferred_color.value].player_id
+                        if (
+                            seat_owner == f"pending-{preferred_color.value}"
+                            or seat_owner not in room.connections
+                        ):
+                            chosen_seat = preferred_color
+                    if chosen_seat is None:
+                        for candidate in (ColorSide.WHITE, ColorSide.BLACK):
+                            seat_owner = room.players[candidate.value].player_id
+                            if (
+                                seat_owner == f"pending-{candidate.value}"
+                                or seat_owner not in room.connections
+                            ):
+                                chosen_seat = candidate
+                                break
+
+                    if chosen_seat is not None:
+                        old_owner = room.players[chosen_seat.value].player_id
+                        if old_owner != f"pending-{chosen_seat.value}":
+                            room.player_id_to_color.pop(old_owner, None)
+                        room.players[chosen_seat.value] = room.players[
+                            chosen_seat.value
+                        ].model_copy(update={"player_id": player_id})
+                        room.player_id_to_color[player_id] = chosen_seat
+                        room.spectator_ids.discard(player_id)
+                    else:
+                        # Room already has 2 live players; demote gracefully to spectator.
+                        room.spectator_ids.add(player_id)
+            else:
+                room.spectator_ids.add(player_id)
+
+        await self.broadcast_state(room)
+        return room
+
+    async def disconnect(self, room_id: str, player_id: str) -> None:
+        """Remove a disconnected socket and free its seat without crashing the room."""
+        room = self._rooms.get(room_id)
+        if room is None:
+            return
+        async with room.lock:
+            room.connections.pop(player_id, None)
+            room.spectator_ids.discard(player_id)
+            room.sfx_last_sent.pop(player_id, None)
+            seat = room.player_id_to_color.pop(player_id, None)
+            if seat is not None and room.players[seat.value].player_id == player_id:
+                room.players[seat.value] = room.players[seat.value].model_copy(
+                    update={"player_id": f"pending-{seat.value}"}
+                )
+
+    async def _send_json(self, websocket: WebSocket, message: WSServerMessage) -> bool:
+        try:
+            await websocket.send_json(message.model_dump(mode="json"))
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _send_to_player(
+        self, room: GameRoom, player_id: str, message: WSServerMessage
+    ) -> None:
+        ws = room.connections.get(player_id)
+        if ws is None:
+            return
+        ok = await self._send_json(ws, message)
+        if not ok:
+            room.connections.pop(player_id, None)
+
+    async def send_error(self, room_id: str, player_id: str, detail: str) -> None:
+        room = self._rooms.get(room_id)
+        if room is None:
+            return
+        await self._send_to_player(
+            room,
+            player_id,
+            WSServerMessage(
+                type=WSMessageType.ERROR,
+                room_id=room_id,
+                payload={"message": detail},
+            ),
+        )
+
+    async def broadcast(self, room: GameRoom, message: WSServerMessage) -> None:
+        dead_ids: list[str] = []
+        for conn_id, ws in list(room.connections.items()):
+            ok = await self._send_json(ws, message)
+            if not ok:
+                dead_ids.append(conn_id)
+        for conn_id in dead_ids:
+            room.connections.pop(conn_id, None)
+            room.spectator_ids.discard(conn_id)
+
+    async def broadcast_state(self, room: GameRoom) -> None:
+        dead_ids: list[str] = []
+        for conn_id, ws in list(room.connections.items()):
+            msg = WSServerMessage(
+                type=WSMessageType.GAME_STATE,
+                room_id=room.room_id,
+                payload=room.state_view_for(conn_id),
+            )
+            if not await self._send_json(ws, msg):
+                dead_ids.append(conn_id)
+        for conn_id in dead_ids:
+            room.connections.pop(conn_id, None)
+            room.spectator_ids.discard(conn_id)
+
+    def _schedule_commentary(
+        self,
+        room: GameRoom,
+        event: MoveEvent,
+        *,
+        persona: PersonaId,
+        tone: ToneMode,
+        muted: bool,
+        fake_blunder: bool = False,
+    ) -> None:
+        if muted or room.llm_calls_used >= MAX_LLM_CALLS_PER_GAME:
+            # Commentator can still return cached/fallback lines without LLM calls.
+            pass
+
+        async def _run() -> None:
+            try:
+                line = await self._commentator.generate_commentary(
+                    event,
+                    persona=persona,
+                    tone=tone,
+                    muted=muted,
+                    fake_blunder=fake_blunder,
+                )
+                room.llm_calls_used = min(
+                    MAX_LLM_CALLS_PER_GAME,
+                    self._commentator.get_llm_calls_used(room.room_id),
+                )
+                if line is not None:
+                    room.last_commentary_text = line.text
+                    payload = line.model_dump(mode="json")
+                    if self._voice is not None and not muted:
+                        audio_id = await self._voice.synthesize(line.text, persona)
+                        if audio_id is not None:
+                            payload["audio_url"] = f"/api/voice/{audio_id}"
+                    await self.broadcast(
+                        room,
+                        WSServerMessage(
+                            type=WSMessageType.COMMENTARY,
+                            room_id=room.room_id,
+                            payload=payload,
+                        ),
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Commentary broadcast failed in %s: %s", room.room_id, exc
+                )
+
+        task = asyncio.create_task(_run())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    def _require_player(self, room: GameRoom, player_id: str) -> ColorSide:
+        color = room.player_id_to_color.get(player_id)
+        if color is None:
+            raise ValueError("Spectators cannot perform player actions.")
+        return color
+
+    # ------------------------------------------------------------------
+    # Turn flow: moves, cards, traps, drafts, preferences, spectator SFX
+    # ------------------------------------------------------------------
+
+    async def handle_move(self, room_id: str, player_id: str, uci: str) -> None:
+        room = self.get_or_create_room(room_id)
+        async with room.lock:
+            actor_color = self._require_player(room, player_id)
+            if room.board.is_game_over():
+                raise ValueError("Game is already over.")
+            if room.color_to_move() != actor_color:
+                raise ValueError("It is not your turn.")
+
+            opponent_color = room.get_opponent_color(actor_color)
+            actor_state = room.players[actor_color.value]
+            opponent_state = room.players[opponent_color.value]
+
+            try:
+                move = chess.Move.from_uci(uci)
+            except ValueError as exc:
+                raise ValueError(f"Invalid UCI move: {uci}") from exc
+
+            # 1. Enforce active card constraints (shielded_square, loaded_dice, tax_collector).
+            allowed, reason = is_move_allowed_by_effects(
+                room.board, move, actor_state, opponent_state
+            )
+            if not allowed:
+                raise ValueError(reason or "Move blocked by active card effect.")
+
+            # 2. Validate legality & evaluate via python-chess + Stockfish.
+            next_turn = room.turn_number + 1
+            event = await self._engine.analyze_move(
+                room.board,
+                uci,
+                room_id=room.room_id,
+                turn_number=next_turn,
+            )
+
+            # 3. Commit move and track biggest choke for post-game poster.
+            room.board.push(move)
+            room.turn_number = next_turn
+            room.last_move_eval = event.eval_after
+            room.last_move_uci = uci
+            if (
+                room.biggest_choke is None
+                or event.eval_drop > room.biggest_choke.eval_drop
+            ) and event.eval_drop > 0:
+                room.biggest_choke = event
+
+            # 4. Momentum gain (+1 move, +1 minor / +2 Q or R capture, +1 Comeback Spark).
+            captured_type = _piece_type_from_symbol(event.captured_piece)
+            mover_gain = calculate_move_momentum(captured_type)
+            defender_gain = calculate_defender_comeback(
+                is_check=event.is_check,
+                lost_piece=event.captured_piece is not None,
+            )
+            actor_state = clear_turn_effects(actor_state)
+            # Clear opponent's 1-turn bodyguard shield now that this move has passed it.
+            opponent_state = opponent_state.model_copy(update={"shielded_square": None})
+            actor_state = apply_momentum_gain(actor_state, mover_gain)
+            opponent_state = apply_momentum_gain(opponent_state, defender_gain)
+
+            room.last_move_mover_gain = mover_gain
+            room.last_move_defender_gain = defender_gain
+            room.last_move_card_altered = False
+
+            # 5. Check & trigger opponent's face-down trap automatically.
+            trap_result_payload: dict[str, Any] | None = None
+            trap_fizzled_payload: dict[str, Any] | None = None
+            tax_applied_payload: dict[str, Any] | None = None
+            is_capture = event.captured_piece is not None
+            opponent_state, triggered_trap = pop_triggered_trap(
+                opponent_state,
+                is_capture=is_capture,
+                crossed_center=event.crossed_center,
+            )
+            if triggered_trap is not None:
+                (
+                    trap_board,
+                    trap_owner_state,
+                    trap_victim_state,
+                    trap_result,
+                ) = execute_card_effect(
+                    room.board,
+                    opponent_state,
+                    actor_state,
+                    triggered_trap.card_id,
+                    last_move_eval=event.eval_after,
+                    from_trap=True,
+                    last_move_mover_gain=room.last_move_mover_gain,
+                    last_move_defender_gain=room.last_move_defender_gain,
+                    last_move_card_altered=room.last_move_card_altered,
+                    last_taxed_ply=room.last_taxed_ply,
+                )
+                room.board = trap_board
+                opponent_state = trap_owner_state
+                actor_state = trap_victim_state
+                if triggered_trap.card_id == CardId.TAX_COLLECTOR:
+                    if not trap_result.success or trap_result.effect_data.get(
+                        "fizzled"
+                    ):
+                        trap_fizzled_payload = trap_result.model_dump(mode="json")
+                    else:
+                        room.last_taxed_ply = trap_result.effect_data.get("taxed_ply")
+                        room.last_move_mover_gain = 0
+                        room.last_move_defender_gain = 0
+                        room.last_move_uci = (
+                            room.board.peek().uci() if room.board.move_stack else None
+                        )
+                        room.turn_number = max(0, room.turn_number - 1)
+                        tax_applied_payload = trap_result.model_dump(mode="json")
+                if trap_result.success:
+                    room.traps_triggered += 1
+                    event = event.model_copy(
+                        update={
+                            "trap_flipped": triggered_trap.card_id,
+                            "event_type": EventType.TRAP_FLIP,
+                        }
+                    )
+                    trap_result_payload = trap_result.model_dump(mode="json")
+
+            room.players[actor_color.value] = actor_state
+            room.players[opponent_color.value] = opponent_state
+
+            # 6. Draft trigger (every 4th turn or on Q/R capture).
+            draft_reason = should_trigger_draft(room.turn_number, captured_type)
+            draft_offers: list[tuple[str, DraftOffer]] = []
+            if draft_reason is not None and not room.board.is_game_over():
+                offer = create_draft_offer(actor_state, reason=draft_reason)
+                room.pending_drafts[offer.offer_id] = offer
+                draft_offers.append((actor_state.player_id, offer))
+
+            # Broadcast immediately so UI updates never stall.
+            await self.broadcast_state(room)
+            if trap_result_payload is not None:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.TRAP_EVENT,
+                        room_id=room.room_id,
+                        payload=trap_result_payload,
+                    ),
+                )
+            if tax_applied_payload is not None:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.TAX_APPLIED,
+                        room_id=room.room_id,
+                        payload=tax_applied_payload,
+                    ),
+                )
+            if trap_fizzled_payload is not None:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.TRAP_FIZZLED,
+                        room_id=room.room_id,
+                        payload=trap_fizzled_payload,
+                    ),
+                )
+            for target_player_id, offer in draft_offers:
+                await self._send_to_player(
+                    room,
+                    target_player_id,
+                    WSServerMessage(
+                        type=WSMessageType.DRAFT_OFFER,
+                        room_id=room.room_id,
+                        payload=offer.model_dump(mode="json"),
+                    ),
+                )
+            if event.is_game_over:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.GAME_OVER,
+                        room_id=room.room_id,
+                        payload={
+                            "result": room.board.result(),
+                            "traps_triggered": room.traps_triggered,
+                            "most_chaotic_card": room.most_chaotic_card_label(),
+                            "biggest_choke": (
+                                room.biggest_choke.model_dump(mode="json")
+                                if room.biggest_choke is not None
+                                else None
+                            ),
+                        },
+                    ),
+                )
+
+            # 7. Async commentary trigger (never blocks move updates).
+            self._schedule_commentary(
+                room,
+                event,
+                persona=actor_state.persona,
+                tone=actor_state.tone,
+                muted=actor_state.muted,
+            )
+
+    async def handle_play_card(
+        self,
+        room_id: str,
+        player_id: str,
+        card_id: CardId,
+        *,
+        target_square: str | None = None,
+        second_move_uci: str | None = None,
+        last_move_eval: float | None = None,
+    ) -> None:
+        room = self.get_or_create_room(room_id)
+        async with room.lock:
+            actor_color = self._require_player(room, player_id)
+            opponent_color = room.get_opponent_color(actor_color)
+            actor_state = room.players[actor_color.value]
+            opponent_state = room.players[opponent_color.value]
+
+            if card_id == CardId.TAX_COLLECTOR and room.color_to_move() != actor_color:
+                raise ValueError("Tax Collector can only be played on your turn.")
+
+            eval_for_xray = (
+                last_move_eval if last_move_eval is not None else room.last_move_eval
+            )
+            next_board, next_actor, next_opponent, result = play_card(
+                room.board,
+                actor_state,
+                opponent_state,
+                card_id,
+                target_square=target_square,
+                second_move_uci=second_move_uci,
+                last_move_eval=eval_for_xray,
+                last_move_mover_gain=room.last_move_mover_gain,
+                last_move_defender_gain=room.last_move_defender_gain,
+                last_move_card_altered=room.last_move_card_altered,
+                last_taxed_ply=room.last_taxed_ply,
+            )
+            if not result.success:
+                raise ValueError(result.message)
+
+            room.board = next_board
+            room.cards_played.append(card_id)
+            if card_id in (CardId.DOUBLE_TAP, CardId.PANIC_BUTTON):
+                room.last_move_card_altered = True
+            if card_id == CardId.TAX_COLLECTOR:
+                room.last_move_uci = (
+                    room.board.peek().uci() if room.board.move_stack else None
+                )
+                room.last_taxed_ply = result.effect_data.get("taxed_ply")
+                room.last_move_mover_gain = 0
+                room.last_move_defender_gain = 0
+                room.last_move_card_altered = False
+                room.turn_number = max(0, room.turn_number - 1)
+            elif card_id == CardId.DOUBLE_TAP and second_move_uci is not None:
+                room.last_move_uci = second_move_uci
+            room.players[actor_color.value] = next_actor
+            room.players[opponent_color.value] = next_opponent
+
+            await self.broadcast_state(room)
+            await self.broadcast(
+                room,
+                WSServerMessage(
+                    type=WSMessageType.CARD_RESULT,
+                    room_id=room.room_id,
+                    payload=result.model_dump(mode="json"),
+                ),
+            )
+            if card_id == CardId.TAX_COLLECTOR:
+                msg_type = (
+                    WSMessageType.CARD_FIZZLED
+                    if result.effect_data.get("fizzled")
+                    else WSMessageType.TAX_APPLIED
+                )
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=msg_type,
+                        room_id=room.room_id,
+                        payload=result.model_dump(mode="json"),
+                    ),
+                )
+            if result.trigger_fake_blunder:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.BLUNDER_FLASH,
+                        room_id=room.room_id,
+                        payload={
+                            "target": opponent_color.value,
+                            "fake": True,
+                        },
+                    ),
+                )
+
+            card_event = MoveEvent(
+                room_id=room.room_id,
+                turn_number=max(1, room.turn_number),
+                actor=actor_color,
+                san="CARD",
+                uci=room.last_move_uci or "a1a1",
+                fen_before=room.board.fen(),
+                fen_after=room.board.fen(),
+                card_played=card_id,
+                event_type=EventType.CARD_PLAY,
+            )
+            self._schedule_commentary(
+                room,
+                card_event,
+                persona=next_actor.persona,
+                tone=next_actor.tone,
+                muted=next_actor.muted,
+                fake_blunder=result.trigger_fake_blunder,
+            )
+
+    async def handle_set_trap(
+        self, room_id: str, player_id: str, card_id: CardId
+    ) -> None:
+        room = self.get_or_create_room(room_id)
+        async with room.lock:
+            actor_color = self._require_player(room, player_id)
+            actor_state = room.players[actor_color.value]
+            updated = place_trap(
+                actor_state,
+                card_id,
+                turn_number=max(1, room.turn_number),
+            )
+            room.players[actor_color.value] = updated
+            await self.broadcast_state(room)
+
+    async def handle_pick_draft(
+        self,
+        room_id: str,
+        player_id: str,
+        offer_id: str,
+        chosen_card: CardId,
+        discard_card: CardId | None = None,
+    ) -> None:
+        room = self.get_or_create_room(room_id)
+        async with room.lock:
+            actor_color = self._require_player(room, player_id)
+            offer = room.pending_drafts.get(offer_id)
+            if offer is None:
+                raise ValueError(f"Draft offer '{offer_id}' not found.")
+            if offer.player_color != actor_color:
+                raise ValueError("Draft offer belongs to the other player.")
+
+            updated = apply_draft_pick(
+                room.players[actor_color.value],
+                offer,
+                chosen_card,
+                discard_card=discard_card,
+            )
+            room.players[actor_color.value] = updated
+            room.pending_drafts.pop(offer_id, None)
+            await self.broadcast_state(room)
+
+    async def handle_update_prefs(
+        self,
+        room_id: str,
+        player_id: str,
+        *,
+        persona: PersonaId | None = None,
+        tone: ToneMode | None = None,
+        muted: bool | None = None,
+        text_only: bool | None = None,
+    ) -> None:
+        room = self.get_or_create_room(room_id)
+        async with room.lock:
+            actor_color = self._require_player(room, player_id)
+            state = room.players[actor_color.value]
+            updates: dict[str, Any] = {}
+            if persona is not None:
+                updates["persona"] = persona
+            if tone is not None:
+                updates["tone"] = tone
+            if muted is not None:
+                updates["muted"] = muted
+            if text_only is not None:
+                updates["text_only"] = text_only
+            if updates:
+                room.players[actor_color.value] = state.model_copy(update=updates)
+            await self.broadcast_state(room)
+
+    async def handle_spectator_sfx(
+        self, room_id: str, sender_id: str, sfx: str
+    ) -> None:
+        if sfx not in ALLOWED_SPECTATOR_SFX:
+            raise ValueError(f"Unsupported SFX '{sfx}'.")
+        room = self.get_or_create_room(room_id)
+        async with room.lock:
+            now = time.monotonic()
+            last_sent = room.sfx_last_sent.get(sender_id, 0.0)
+            if now - last_sent < SPECTATOR_SFX_COOLDOWN_SECONDS:
+                raise ValueError("SFX rate limited. Please wait a moment.")
+            room.sfx_last_sent[sender_id] = now
+
+            await self.broadcast(
+                room,
+                WSServerMessage(
+                    type=WSMessageType.COMMENTARY,
+                    room_id=room.room_id,
+                    payload={
+                        "type": "spectator_sfx",
+                        "sender_id": sender_id,
+                        "sfx": sfx,
+                    },
+                ),
+            )
+
+    async def handle_rematch(self, room_id: str, player_id: str) -> None:
+        """Reset a room cleanly for a fresh rematch while keeping seated players."""
+        room = self.get_or_create_room(room_id)
+        async with room.lock:
+            self._require_player(room, player_id)
+            room.board = chess.Board()
+            room.pending_drafts.clear()
+            room.turn_number = 0
+            room.llm_calls_used = 0
+            room.biggest_choke = None
+            room.traps_triggered = 0
+            room.cards_played.clear()
+            room.last_commentary_text = None
+            room.last_move_eval = None
+            room.last_move_uci = None
+            room.last_taxed_ply = None
+            room.last_move_mover_gain = 0
+            room.last_move_defender_gain = 0
+            room.last_move_card_altered = False
+            self._commentator.reset_room(room.room_id)
+
+            for side_key, old_state in room.players.items():
+                room.players[side_key] = PlayerState(
+                    player_id=old_state.player_id,
+                    color=old_state.color,
+                    hand=deal_starting_hand(),
+                    persona=old_state.persona,
+                    tone=old_state.tone,
+                    muted=old_state.muted,
+                    text_only=old_state.text_only,
+                )
+
+            await self.broadcast_state(room)
+
+    def build_poster_stats(self, room_id: str) -> PosterStats | None:
+        """Build a PosterStats snapshot for the post-game verdict poster endpoint."""
+        room = self._rooms.get(room_id)
+        if room is None:
+            return None
+        if room.board.is_checkmate():
+            winner = "BLACK WINS" if room.board.turn == chess.WHITE else "WHITE WINS"
+            reason = "Checkmate"
+        elif room.board.is_stalemate():
+            winner = "DRAW"
+            reason = "Stalemate"
+        elif room.board.is_insufficient_material():
+            winner = "DRAW"
+            reason = "Insufficient Material"
+        elif room.board.is_game_over():
+            winner = "DRAW"
+            reason = f"Result: {room.board.result()}"
+        else:
+            winner = "MATCH IN PROGRESS"
+            reason = "Live Snapshot"
+        return PosterStats(
+            room_id=room.room_id,
+            fen=room.board.fen(),
+            winner_label=winner,
+            reason=reason,
+            turn_number=room.turn_number,
+            biggest_choke=room.biggest_choke,
+            traps_triggered=room.traps_triggered,
+            most_chaotic_card=room.most_chaotic_card_label(),
+            verdict_line=room.last_commentary_text,
+        )

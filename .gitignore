@@ -1,0 +1,27 @@
+# Environment & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# Virtual environments
+.venv/
+.venv-1/
+venv/
+ENV/
+
+# Python caches & artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+
+# Runtime temp files
+*.mp3
+*.png

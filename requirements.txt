@@ -1,0 +1,10 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-chess>=1.10.0
+pydantic>=2.7.0
+google-genai>=1.0.0
+python-dotenv>=1.0.0
+edge-tts>=6.1.0
+Pillow>=10.0.0
+# Optional (auto-falls back to pure Pillow board drawing if system Cairo libs are missing):
+# cairosvg>=2.7.0

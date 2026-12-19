@@ -1,0 +1,140 @@
+"""FastAPI TestClient WebSocket smoke test (offline, no Stockfish/Gemini required)."""
+
+from __future__ import annotations
+
+import importlib.util
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def test_health_endpoint() -> None:
+    with TestClient(app) as client:
+        res = client.get("/health")
+        assert res.status_code == 200
+        assert res.json() == {"status": "ok"}
+
+
+def test_ws_join_move_and_momentum() -> None:
+    room_id = "smoke-test-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=white-p1&role=player"
+        ) as ws_white,
+    ):
+        init_white = ws_white.receive_json()
+        assert init_white["type"] == "game_state"
+        assert init_white["payload"]["turn"] == "white"
+        assert len(init_white["payload"]["players"]["white"]["hand"]) == 3
+
+        with client.websocket_connect(
+            f"/ws/{room_id}?player_id=black-p2&role=player"
+        ) as ws_black:
+            _ = ws_white.receive_json()  # state update when black joins
+            init_black = ws_black.receive_json()
+            assert init_black["type"] == "game_state"
+            assert len(init_black["payload"]["players"]["black"]["hand"]) == 3
+
+            ws_white.send_json({"type": "MOVE", "uci": "e2e4"})
+
+            after_white = ws_white.receive_json()
+            after_black = ws_black.receive_json()
+            assert after_white["type"] == "game_state"
+            assert after_black["type"] == "game_state"
+            assert after_white["payload"]["turn"] == "black"
+            assert after_white["payload"]["players"]["white"]["momentum"] == 1
+            assert after_black["payload"]["last_move_uci"] == "e2e4"
+
+
+def test_ws_preferred_color_seats_correctly() -> None:
+    room_id = "color-pref-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=b-first&role=player&color=black"
+        ) as ws_black,
+    ):
+        state_b = ws_black.receive_json()
+        assert state_b["payload"]["players"]["black"]["player_id"] == "b-first"
+        assert state_b["payload"]["players"]["white"]["player_id"] == "pending-white"
+
+        with client.websocket_connect(
+            f"/ws/{room_id}?player_id=w-second&role=player&color=white"
+        ) as ws_white:
+            _ = ws_black.receive_json()
+            state_w = ws_white.receive_json()
+            assert state_w["payload"]["players"]["white"]["player_id"] == "w-second"
+            assert state_w["payload"]["players"]["black"]["player_id"] == "b-first"
+
+
+def test_ws_disconnected_seat_can_be_reclaimed() -> None:
+    room_id = "reclaim-seat-room"
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            f"/ws/{room_id}?player_id=old-white&role=player&color=white"
+        ) as ws1:
+            _ = ws1.receive_json()
+        with client.websocket_connect(
+            f"/ws/{room_id}?player_id=old-black&role=player&color=black"
+        ) as ws2:
+            _ = ws2.receive_json()
+
+        # Both previous players disconnected; a new player MUST get White (not spectator).
+        with client.websocket_connect(
+            f"/ws/{room_id}?player_id=new-white&role=player&color=white"
+        ) as ws3:
+            state = ws3.receive_json()
+            assert state["payload"]["players"]["white"]["player_id"] == "new-white"
+            assert state["payload"]["spectator_count"] == 0
+
+
+def test_ws_tax_collector_wrong_turn_rejected() -> None:
+    from app.main import manager
+    from app.models import CardId
+
+    room_id = "tax-wrong-turn-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=b1&role=player&color=black"
+        ) as ws_black,
+    ):
+        _ = ws_white.receive_json()
+        _ = ws_white.receive_json()
+        _ = ws_black.receive_json()
+
+        room = manager.get_room(room_id)
+        assert room is not None
+        room.players["black"] = room.players["black"].model_copy(
+            update={"hand": [CardId.TAX_COLLECTOR], "momentum": 4}
+        )
+
+        ws_black.send_json({"type": "PLAY_CARD", "card_id": "tax_collector"})
+        err = ws_black.receive_json()
+        assert err["type"] == "error"
+        assert "turn" in err["payload"]["message"].lower()
+        assert CardId.TAX_COLLECTOR in room.players["black"].hand
+        assert room.players["black"].momentum == 4
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PIL") is None,
+    reason="Pillow is not installed in this virtualenv",
+)
+def test_poster_endpoint_returns_png() -> None:
+    room_id = "poster-test-room"
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            f"/ws/{room_id}?player_id=white-p1&role=player"
+        ) as ws_white:
+            _ = ws_white.receive_json()
+        poster_res = client.get(f"/api/poster/{room_id}")
+        assert poster_res.status_code == 200
+        assert poster_res.headers["content-type"] == "image/png"
+        assert poster_res.content.startswith(b"\x89PNG")
