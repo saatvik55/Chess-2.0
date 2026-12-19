@@ -1,70 +1,103 @@
 (() => {
   "use strict";
 
+  // -------- Inline SVG Chess Pieces (crisp silhouettes, zero external images) --------
+  const PIECE_PATHS = {
+    k: '<path d="M22.5 11.63V6M20 8h5"/><path d="M22.5 25s4.5-7.5 3-10.5c0 0-1-2.5-3-2.5s-3 2.5-3 2.5c-1.5 3 3 10.5 3 10.5"/><path d="M11.5 37c5.5 3.5 15.5 3.5 21 0v-7s9-4.5 6-10.5c-4-6.5-13.5-3.5-16 4V27v-3.5c-3.5-7.5-13-10.5-16-4-3 6 5 10 5 10V37z"/><path d="M11.5 30c5.5-3 15.5-3 21 0m-21 3.5c5.5-3 15.5-3 21 0m-21 3.5c5.5-3 15.5-3 21 0"/>',
+    q: '<path d="M9 26c8.5-1.5 21-1.5 27 0l2-12-7 11V11l-5.5 13.5-3-15-3 15-5.5-14V25L7 14l2 12z"/><path d="M9 26c0 2 1.5 2 2.5 4 1 1.5 1 1 .5 3.5-1.5 1-1.5 2.5-1.5 2.5-1.5 1.5.5 2.5.5 2.5 6.5 1 16.5 1 23 0 0 0 1.5-1 0-2.5 0 0 .5-1.5-1-2.5-.5-2.5-.5-2 .5-3.5 1-2 2.5-2 2.5-4-8.5-1.5-18.5-1.5-27 0z"/><circle cx="6" cy="12" r="2"/><circle cx="14" cy="9" r="2"/><circle cx="22.5" cy="8" r="2"/><circle cx="31" cy="9" r="2"/><circle cx="39" cy="12" r="2"/>',
+    r: '<path d="M9 39h27v-3H9v3zm3.5-7l1.5-2.5h17l1.5 2.5h-20zm-.5 4v-4h21v4H12z"/><path d="M14 29.5v-13h17v13H14z"/><path d="M14 16.5L11 14h23l-3 2.5H14zM11 14V9h4v2h5V9h5v2h5V9h4v5H11z"/>',
+    b: '<path d="M9 36c3.39-.97 10.11.43 13.5-2 3.39 2.43 10.11 1.03 13.5 2 0 0 1.65.54 3 2-.68.97-1.65.99-3 .5-3.39-.97-10.11.46-13.5-1-3.39 1.46-10.11.03-13.5 1-1.354.49-2.323.47-3-.5 1.354-1.94 3-2 3-2z"/><path d="M15 32c2.5 2.5 12.5 2.5 15 0 .5-1.5 0-2 0-2 0-2.5-2.5-4-2.5-4 5.5-1.5 6-11.5-5-15.5-11 4-10.5 14-5 15.5 0 0-2.5 1.5-2.5 4 0 0-.5.5 0 2z"/><circle cx="22.5" cy="8" r="2.5"/><path d="M17.5 26h10M15 30h15m-7.5-14.5v5M20 18h5"/>',
+    n: '<path d="M22 10c10.5 1 16.5 8 16 29H15c0-9 10-6.5 8-21"/><path d="M24 18c.38 2.91-5.55 7.37-8 9-3 2-2.82 4.34-5 4-1.042-.94 1.41-3.04 0-3-1 0 .19 1.23-1 2-1 0-4.003 1-4-4 0-2 6-12 6-12s1.89-1.9 2-3.5c-.73-.994-.5-2-.5-3 1-1 3 2.5 3 2.5h2s.78-1.992 2.5-3c1 0 1 3 1 3"/><circle cx="15" cy="14.5" r="1"/>',
+    p: '<path d="M22.5 9c-2.21 0-4 1.79-4 4 0 .89.29 1.71.78 2.38C17.33 16.5 16 18.59 16 21c0 2.03.94 3.84 2.41 5.03-3 1.06-7.41 5.55-7.41 13.47h23c0-7.92-4.41-12.41-7.41-13.47 1.47-1.19 2.41-3 2.41-5.03 0-2.41-1.33-4.5-3.28-5.62.49-.67.78-1.49.78-2.38 0-2.21-1.79-4-4-4z"/>',
+  };
+
+  function pieceSvg(ch) {
+    const isWhite = ch === ch.toUpperCase();
+    const key = ch.toLowerCase();
+    const fill = isWhite ? "#fbf7ee" : "#1a1d26";
+    const stroke = isWhite ? "#2a2016" : "#d8dee9";
+    return `<svg viewBox="0 0 45 45" fill="${fill}" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PIECE_PATHS[key] || ""}</svg>`;
+  }
+
+  // -------- Custom Inline SVG Card Emblems --------
+  const CARD_EMBLEMS = {
+    tax_collector: '<svg viewBox="0 0 32 32" fill="none" stroke="#22d3ee" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="16" cy="16" r="11"/><path d="M16 9v14M19.5 12.5c0-1.5-1.6-2.5-3.5-2.5s-3.5 1-3.5 2.5 1.6 2.2 3.5 2.5 3.5 1 3.5 2.5-1.6 2.5-3.5 2.5-3.5-1-3.5-2.5"/></svg>',
+    double_tap: '<svg viewBox="0 0 32 32" fill="none" stroke="#22d3ee" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16h12M13 10l6 6-6 6"/><path d="M14 16h12M21 10l6 6-6 6" opacity="0.65"/></svg>',
+    bodyguard: '<svg viewBox="0 0 32 32" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4l10 4v8c0 6.5-4.3 10.7-10 12-5.7-1.3-10-5.5-10-12V8l10-4z"/><path d="M12 16l3 3 5-6"/></svg>',
+    bait: '<svg viewBox="0 0 32 32" fill="none" stroke="#f7d56e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 5v11"/><circle cx="16" cy="8" r="2.2"/><path d="M16 16c0 6-5 10-8 7s-1-6 2-5"/><path d="M22 10l4 4m0-4l-4 4" stroke="#34d399"/></svg>',
+    smoke_bomb: '<svg viewBox="0 0 32 32" fill="none" stroke="#a78bfa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 22h14a5 5 0 0 0 .5-9.95A6.5 6.5 0 0 0 11 10.5a4.5 4.5 0 0 0-2 11.5z"/><path d="M12 26h8" opacity="0.6"/></svg>',
+    x_ray: '<svg viewBox="0 0 32 32" fill="none" stroke="#a78bfa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16s5-8 13-8 13 8 13 8-5 8-13 8S3 16 3 16z"/><circle cx="16" cy="16" r="3.5" fill="#a78bfa"/></svg>',
+    gaslight_signal: '<svg viewBox="0 0 32 32" fill="none" stroke="#fb7185" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 22v-6a6 6 0 0 1 12 0v6"/><path d="M7 22h18v3H7z"/><path d="M16 4v3M6 10l2 2M26 10l-2 2"/></svg>',
+    loaded_dice: '<svg viewBox="0 0 32 32" fill="none" stroke="#fb7185" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="20" height="20" rx="4"/><circle cx="12" cy="12" r="1.4" fill="#fb7185"/><circle cx="20" cy="20" r="1.4" fill="#fb7185"/><circle cx="16" cy="16" r="1.4" fill="#fb7185"/></svg>',
+  };
+
   // -------- Card Catalog (exact match to app/cards.py) --------
   const CARD_CATALOG = {
     tax_collector: {
       name: "Tax Collector",
       family: "time",
-      icon: "⏳",
       cost: 2,
-      desc: "Undo opponent's last move; they must play a different legal move.",
+      trapEligible: true,
+      desc: "Undo opponent's last move; ban that UCI.",
     },
     double_tap: {
       name: "Double Tap",
       family: "time",
-      icon: "⚡",
       cost: 3,
-      desc: "Move the same pawn twice in one turn (no double capture).",
+      trapEligible: false,
+      desc: "Move the same pawn twice (no double capture).",
     },
-    panic_button: {
-      name: "Panic Button",
+    bait: {
+      name: "Bait",
       family: "space",
-      icon: "🌀",
       cost: 1,
-      desc: "Swap 2 random unpinned friendly pawns safely.",
+      targeted: true,
+      trapEligible: true,
+      desc: "Mark friendly piece; if captured, gain +2⚡.",
     },
     bodyguard: {
       name: "Bodyguard",
       family: "space",
-      icon: "🛡",
       cost: 2,
       targeted: true,
-      desc: "Give 1 friendly non-King piece a 1-turn capture shield.",
+      trapEligible: true,
+      desc: "1-turn capture shield on friendly piece.",
     },
     smoke_bomb: {
       name: "Smoke Bomb",
       family: "vision",
-      icon: "🌫",
       cost: 2,
-      desc: "Hide your last move from the opponent's UI for 1 turn.",
+      trapEligible: false,
+      desc: "Obscure your last move in fog for 1 turn.",
     },
     x_ray: {
       name: "X-Ray",
       family: "vision",
-      icon: "👁",
       cost: 1,
-      desc: "Reveal Stockfish's real eval of the opponent's last move.",
+      trapEligible: false,
+      desc: "Clear fog, show eval & reveal enemy trap.",
     },
     gaslight_signal: {
       name: "Gaslight Signal",
       family: "bluff",
-      icon: "🚨",
       cost: 1,
-      desc: "Trigger a fake red blunder flash & commentary on opponent.",
+      trapEligible: true,
+      desc: "Fake red blunder flash + booth panic.",
     },
     loaded_dice: {
       name: "Loaded Dice",
       family: "bluff",
-      icon: "🎲",
       cost: 2,
-      desc: "Force opponent to move a randomly chosen piece type if legal.",
+      trapEligible: true,
+      desc: "Force opponent's next piece type.",
     },
   };
 
-  const PIECE_UNICODE = {
-    K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙",
-    k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟",
+  const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+  const STARTING_COUNTS = { p: 8, n: 2, b: 2, r: 2, q: 1 };
+  const PIECE_UNICODE_MINI = {
+    p: "♟", n: "♞", b: "♝", r: "♜", q: "♛",
+    P: "♙", N: "♘", B: "♗", R: "♖", Q: "♕",
   };
 
   const PIECE_TYPE_NAMES = {
@@ -77,6 +110,12 @@
     disappointed_dad: "DISAPPOINTED DAD",
   };
 
+  const PERSONA_AVATARS = {
+    esports_caster: "🎙",
+    gaslight_coach: "🎭",
+    disappointed_dad: "☕",
+  };
+
   const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
   // -------- State --------
@@ -87,6 +126,8 @@
 
   let currentRoom = "gambit-1";
   let currentRole = "white";
+  let currentPersona = "esports_caster";
+  let currentTone = "hype_coach";
   let playerId = getOrCreatePlayerId();
   let muted = false;
 
@@ -97,10 +138,9 @@
   let legalTargets = new Set();
 
   let selectedCardIndex = null;
-  let pendingCardTarget = null; // e.g. "bodyguard"
+  let pendingCardTarget = null;
   let prevSelfMomentum = null;
-  let swappedHighlight = new Set();
-  let swappedTimer = null;
+  let liveEvalWhite = 0.0;
 
   let activeDraft = null;
   let draftChosen = null;
@@ -116,32 +156,49 @@
   const el = {
     arena: $("arena"),
     vignette: $("vignette"),
+    lobbyModal: $("lobby-modal"),
     joinForm: $("join-form"),
     roomInput: $("room-input"),
-    roleSelect: $("role-select"),
-    personaSelect: $("persona-select"),
-    toneSelect: $("tone-select"),
+    roleGrid: $("role-grid"),
+    openLobbyBtn: $("open-lobby-btn"),
+    headerRoomCode: $("header-room-code"),
+    copyLinkBtn: $("copy-link-btn"),
+    headerRematchBtn: $("header-rematch-btn"),
+    personaPills: $("persona-pills"),
+    tonePills: $("tone-pills"),
+    personaAvatar: $("persona-avatar"),
     muteBtn: $("mute-btn"),
     statusPill: $("connection-status"),
     statusText: $("status-text"),
     turnBar: $("turn-bar"),
     turnBarText: $("turn-bar-text"),
     turnBarMeta: $("turn-bar-meta"),
+    boardFrame: $("board-frame"),
     board: $("chessboard"),
     targetingBanner: $("targeting-banner"),
     smokeBanner: $("smoke-banner"),
     forcedBanner: $("forced-banner"),
     oppStrip: $("opp-strip"),
+    oppAvatar: $("opp-avatar"),
     oppLabel: $("opp-label"),
     oppTurnBadge: $("opp-turn-badge"),
     oppForcedBadge: $("opp-forced-badge"),
+    oppShieldBadge: $("opp-shield-badge"),
     oppMomentumNum: $("opp-momentum-num"),
     oppPips: $("opp-pips"),
     oppTrapSlot: $("opp-trap-slot"),
     oppTrapLabel: $("opp-trap-label"),
+    evalValue: $("eval-value"),
+    evalTrack: $("eval-track"),
+    evalFill: $("eval-fill"),
+    evalTag: $("eval-tag"),
+    capByWhite: $("captured-by-white"),
+    capByBlack: $("captured-by-black"),
     selfHud: $("self-hud"),
+    selfAvatar: $("self-avatar"),
     selfLabel: $("self-label"),
     selfTurnBadge: $("self-turn-badge"),
+    cardUsedPill: $("card-used-pill"),
     selfForcedBadge: $("self-forced-badge"),
     selfShieldBadge: $("self-shield-badge"),
     selfTrapSlot: $("self-trap-slot"),
@@ -196,9 +253,7 @@
       if (!Ctx) return null;
       audioCtx = new Ctx();
     }
-    if (audioCtx.state === "suspended") {
-      audioCtx.resume().catch(() => {});
-    }
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
     return audioCtx;
   }
 
@@ -225,15 +280,9 @@
   function playSfx(name) {
     if (muted) return;
     switch (name) {
-      case "move":
-        playTone(430, 0.06, "triangle", 0.12, 230);
-        break;
-      case "capture":
-        playTone(175, 0.14, "sawtooth", 0.17, 62);
-        break;
-      case "card_hover":
-        playTone(680, 0.035, "sine", 0.04, 820);
-        break;
+      case "move": playTone(430, 0.06, "triangle", 0.12, 230); break;
+      case "capture": playTone(175, 0.14, "sawtooth", 0.17, 62); break;
+      case "card_hover": playTone(680, 0.03, "sine", 0.04, 840); break;
       case "card_play":
         playTone(320, 0.16, "triangle", 0.15, 760);
         setTimeout(() => playTone(640, 0.14, "sine", 0.1, 960), 60);
@@ -256,8 +305,7 @@
         setTimeout(() => playTone(2600, 0.055, "sine", 0.06), 110);
         setTimeout(() => playTone(2600, 0.055, "sine", 0.06), 220);
         break;
-      default:
-        break;
+      default: break;
     }
   }
 
@@ -269,19 +317,33 @@
     if (withRedVignette) {
       clearTimeout(vignetteTimer);
       el.vignette.classList.add("active");
-      vignetteTimer = setTimeout(() => el.vignette.classList.remove("active"), 520);
+      vignetteTimer = setTimeout(() => el.vignette.classList.remove("active"), 550);
     }
   }
 
+  function glitchEvalBar() {
+    el.evalTrack.classList.remove("glitch");
+    void el.evalTrack.offsetWidth;
+    el.evalTrack.classList.add("glitch");
+    const prevVal = el.evalValue.textContent;
+    el.evalValue.textContent = "-9.4";
+    el.evalTag.textContent = "?? BLUNDER";
+    el.evalFill.style.height = "12%";
+    setTimeout(() => {
+      el.evalValue.textContent = prevVal;
+      updateEvalBar(liveEvalWhite);
+    }, 1400);
+  }
+
   function showCastBanner(cardId, kicker = "CARD PLAYED", customDesc = null) {
-    const def = CARD_CATALOG[cardId] || { icon: "✦", name: cardId, desc: "" };
+    const def = CARD_CATALOG[cardId] || { name: cardId, desc: "" };
     clearTimeout(castTimer);
-    el.castIcon.textContent = def.icon;
+    el.castIcon.innerHTML = CARD_EMBLEMS[cardId] || "✦";
     el.castKicker.textContent = kicker;
     el.castName.textContent = def.name;
     el.castDesc.textContent = customDesc || def.desc;
     el.castBanner.classList.remove("hidden");
-    castTimer = setTimeout(() => el.castBanner.classList.add("hidden"), 2000);
+    castTimer = setTimeout(() => el.castBanner.classList.add("hidden"), 2100);
   }
 
   function showFlash(badge, title, subtitle, isTrap = false) {
@@ -292,14 +354,14 @@
     el.flashTitle.textContent = title;
     el.flashSubtitle.textContent = subtitle || "";
     triggerShake(!isTrap);
-    flashTimer = setTimeout(() => el.flashOverlay.classList.add("hidden"), 1800);
+    flashTimer = setTimeout(() => el.flashOverlay.classList.add("hidden"), 1850);
   }
 
-  function spawnMomentumFloat(delta) {
+  function spawnMomentumFloat(delta, suffix = "") {
     if (!delta) return;
     const node = document.createElement("span");
     node.className = delta > 0 ? "momentum-float" : "momentum-float spend";
-    node.textContent = `${delta > 0 ? "+" : ""}${delta}⚡`;
+    node.textContent = `${delta > 0 ? "+" : ""}${delta}⚡${suffix ? ` ${suffix}` : ""}`;
     el.momentumFloats.appendChild(node);
     setTimeout(() => node.remove(), 1100);
   }
@@ -316,9 +378,7 @@
     item.className = "log-entry";
     item.textContent = text;
     el.eventLog.prepend(item);
-    while (el.eventLog.children.length > 30) {
-      el.eventLog.lastChild.remove();
-    }
+    while (el.eventLog.children.length > 30) el.eventLog.lastChild.remove();
   }
 
   function addCommentary(personaKey, moodLabel, text, moodClass = "calm", chipLabel = null) {
@@ -349,7 +409,6 @@
     el.commentaryFeed.prepend(item);
     el.commentaryFeed.scrollTo({ top: 0, behavior: "smooth" });
 
-    // Fast typewriter reveal for crisp sports-desk feel.
     const fullText = String(text || "");
     let idx = 0;
     const step = Math.max(1, Math.ceil(fullText.length / 26));
@@ -364,9 +423,7 @@
       }
     }, 18);
 
-    while (el.commentaryFeed.children.length > 25) {
-      el.commentaryFeed.lastChild.remove();
-    }
+    while (el.commentaryFeed.children.length > 25) el.commentaryFeed.lastChild.remove();
   }
 
   function sendWS(payload) {
@@ -382,14 +439,12 @@
   function parseFen(fen) {
     const map = new Map();
     const placement = fen.split(" ")[0];
-    const rows = placement.split("/");
-    rows.forEach((row, rIdx) => {
+    placement.split("/").forEach((row, rIdx) => {
       let fileIdx = 0;
       const rank = 8 - rIdx;
       for (const ch of row) {
-        if (ch >= "1" && ch <= "8") {
-          fileIdx += Number(ch);
-        } else {
+        if (ch >= "1" && ch <= "8") fileIdx += Number(ch);
+        else {
           map.set(`${FILES[fileIdx]}${rank}`, ch);
           fileIdx += 1;
         }
@@ -407,6 +462,48 @@
     if (gameState.players.white?.player_id === playerId) return "white";
     if (gameState.players.black?.player_id === playerId) return "black";
     return null;
+  }
+
+  function computeMaterialAndCaptured() {
+    const whitePresent = { p: 0, n: 0, b: 0, r: 0, q: 0 };
+    const blackPresent = { p: 0, n: 0, b: 0, r: 0, q: 0 };
+    let matWhite = 0;
+    let matBlack = 0;
+
+    for (const ch of boardMap.values()) {
+      const k = ch.toLowerCase();
+      if (isWhitePiece(ch)) {
+        if (k in whitePresent) whitePresent[k] += 1;
+        matWhite += PIECE_VALUES[k] || 0;
+      } else {
+        if (k in blackPresent) blackPresent[k] += 1;
+        matBlack += PIECE_VALUES[k] || 0;
+      }
+    }
+
+    const capByW = [];
+    const capByB = [];
+    for (const k of ["q", "r", "b", "n", "p"]) {
+      for (let i = 0; i < Math.max(0, STARTING_COUNTS[k] - blackPresent[k]); i++) {
+        capByW.push(PIECE_UNICODE_MINI[k]);
+      }
+      for (let i = 0; i < Math.max(0, STARTING_COUNTS[k] - whitePresent[k]); i++) {
+        capByB.push(PIECE_UNICODE_MINI[k.toUpperCase()]);
+      }
+    }
+    el.capByWhite.textContent = capByW.length ? capByW.join("") : "—";
+    el.capByBlack.textContent = capByB.length ? capByB.join("") : "—";
+    return matWhite - matBlack;
+  }
+
+  function updateEvalBar(scoreWhite) {
+    liveEvalWhite = scoreWhite;
+    const clamped = Math.max(-8, Math.min(8, scoreWhite));
+    const pct = 50 + (clamped / 8) * 45;
+    el.evalFill.style.height = `${pct}%`;
+    el.evalValue.textContent = `${scoreWhite >= 0 ? "+" : ""}${scoreWhite.toFixed(1)}`;
+    el.evalTag.textContent =
+      Math.abs(scoreWhite) < 0.4 ? "EVEN" : scoreWhite > 0 ? "WHITE +" : "BLACK +";
   }
 
   function computePseudoLegalTargets(fromSq) {
@@ -463,9 +560,7 @@
       for (const [df, dr] of [
         [-2, -1], [-2, 1], [-1, -2], [-1, 2],
         [1, -2], [1, 2], [2, -1], [2, 1],
-      ]) {
-        addIfValid(f0 + df, r0 + dr);
-      }
+      ]) addIfValid(f0 + df, r0 + dr);
     } else if (p === "b") {
       slide([[-1, -1], [-1, 1], [1, -1], [1, 1]]);
     } else if (p === "r") {
@@ -485,6 +580,14 @@
     return targets;
   }
 
+  function findKingSquare(colorKey) {
+    const target = colorKey === "white" ? "K" : "k";
+    for (const [sq, ch] of boardMap.entries()) {
+      if (ch === target) return sq;
+    }
+    return null;
+  }
+
   function submitMove(fromSq, toSq) {
     const myColor = myColorKey();
     if (!myColor || !gameState || gameState.turn !== myColor) return;
@@ -498,7 +601,7 @@
     const bannedUci = gameState?.players?.[myColor]?.banned_move_uci;
     if (bannedUci && uci === bannedUci) {
       showCastBanner("tax_collector", "MOVE BANNED", `Tax Collector forbids replaying ${bannedUci}.`);
-      addLog(`⚠️ Move blocked: Tax Collector banned ${bannedUci}.`);
+      addLog(`Blocked banned move ${bannedUci}`);
       selectedSquare = null;
       dragFromSquare = null;
       legalTargets.clear();
@@ -526,18 +629,22 @@
 
   function renderBoard() {
     el.board.innerHTML = "";
-    const myColor = myColorKey() || (currentRole === "black" ? "black" : "white");
-    const oppKey = myColor === "white" ? "black" : "white";
-    const flip = myColor === "black";
+    const myColor = myColorKey();
+    const viewColor = myColor || (currentRole === "black" ? "black" : "white");
+    const flip = viewColor === "black";
 
     const lastUci = gameState?.last_move_uci || null;
     const lastFrom = lastUci ? lastUci.slice(0, 2) : null;
     const lastTo = lastUci ? lastUci.slice(2, 4) : null;
-    const smokeFog =
-      myColorKey() !== null && Boolean(gameState?.players?.[myColorKey()]?.smoke_hidden_last_move);
+    const smokeFog = myColor !== null && Boolean(gameState?.players?.[myColor]?.smoke_hidden_last_move);
 
     const whiteShield = gameState?.players?.white?.shielded_square || null;
     const blackShield = gameState?.players?.black?.shielded_square || null;
+    const myBaitSquare = myColor !== null ? gameState?.players?.[myColor]?.bait_square || null : null;
+    const bannedUci = myColor !== null ? gameState?.players?.[myColor]?.banned_move_uci || null : null;
+    const bannedFrom = bannedUci ? bannedUci.slice(0, 2) : null;
+    const bannedTo = bannedUci ? bannedUci.slice(2, 4) : null;
+    const checkedKingSq = gameState?.is_check ? findKingSquare(gameState.turn) : null;
 
     for (let row = 0; row < 8; row++) {
       const rank = flip ? row + 1 : 8 - row;
@@ -555,15 +662,19 @@
         if (!smokeFog && (sq === lastFrom || sq === lastTo)) sqEl.classList.add("last-move");
         if (smokeFog && sq === lastTo) sqEl.classList.add("last-move-fog");
         if (sq === whiteShield || sq === blackShield) sqEl.classList.add("shielded");
-        if (swappedHighlight.has(sq)) sqEl.classList.add("targetable");
+        if (sq === myBaitSquare) sqEl.classList.add("baited");
+        if (sq === checkedKingSq) sqEl.classList.add("in-check");
+        if (bannedUci && selectedSquare === bannedFrom && sq === bannedTo) {
+          sqEl.classList.add("banned-hover");
+        }
 
         const piece = boardMap.get(sq);
         const mine =
           piece &&
-          myColorKey() !== null &&
-          (myColorKey() === "white" ? isWhitePiece(piece) : !isWhitePiece(piece));
+          myColor !== null &&
+          (myColor === "white" ? isWhitePiece(piece) : !isWhitePiece(piece));
 
-        if (pendingCardTarget === "bodyguard" && mine && piece.toLowerCase() !== "k") {
+        if (pendingCardTarget && mine && piece.toLowerCase() !== "k") {
           sqEl.classList.add("targetable");
         }
 
@@ -573,10 +684,10 @@
         }
 
         if (piece) {
-          const pEl = document.createElement("span");
-          pEl.className = `piece ${isWhitePiece(piece) ? "white-piece" : "black-piece"}`;
-          pEl.textContent = PIECE_UNICODE[piece] || piece;
-          pEl.draggable = Boolean(mine && !pendingCardTarget && gameState?.turn === myColorKey());
+          const pEl = document.createElement("div");
+          pEl.className = "piece-svg";
+          pEl.innerHTML = pieceSvg(piece);
+          pEl.draggable = Boolean(mine && !pendingCardTarget && gameState?.turn === myColor);
           pEl.addEventListener("dragstart", (e) => {
             if (!pEl.draggable) {
               e.preventDefault();
@@ -607,11 +718,17 @@
           renderBoard();
         });
 
-        if (row === 7 || col === 7) {
-          const coord = document.createElement("span");
-          coord.className = "sq-coord";
-          coord.textContent = row === 7 && col === 7 ? sq : row === 7 ? FILES[fileIdx] : String(rank);
-          sqEl.appendChild(coord);
+        if (row === 7) {
+          const fCoord = document.createElement("span");
+          fCoord.className = "sq-coord file";
+          fCoord.textContent = FILES[fileIdx];
+          sqEl.appendChild(fCoord);
+        }
+        if (col === 0) {
+          const rCoord = document.createElement("span");
+          rCoord.className = "sq-coord rank";
+          rCoord.textContent = String(rank);
+          sqEl.appendChild(rCoord);
         }
 
         sqEl.addEventListener("click", () => onSquareClick(sq));
@@ -624,29 +741,37 @@
     el.cardHand.innerHTML = "";
     const hand = selfState?.hand || [];
     el.handCount.textContent = `(${hand.length}/3)`;
-
     if (selectedCardIndex !== null && selectedCardIndex >= hand.length) {
       selectedCardIndex = null;
     }
+
     if (!hand.length) {
       const empty = document.createElement("div");
       empty.className = "empty-hand";
       empty.textContent = myColorKey()
-        ? "No cards in hand — draft arrives every 4th turn or on a Q/R capture."
-        : "Spectating — use Crowd SFX to stir the chaos.";
+        ? "No cards in hand — draft on Q/R capture or hitting 5⚡ Momentum."
+        : "Spectating — fire Crowd SFX from the right rail.";
       el.cardHand.appendChild(empty);
       return;
     }
 
     const momentum = selfState.momentum || 0;
     const trapArmed = Boolean(selfState.active_trap || selfState.trap_view?.armed);
+    const cardUsedThisTurn = Boolean(isMyTurn && gameState?.card_played_this_turn);
+    el.cardUsedPill.classList.toggle("hidden", !cardUsedThisTurn);
+
+    if (cardUsedThisTurn) {
+      el.cardModeHint.textContent = "1 card per turn used — make your chess move!";
+    } else if (!pendingCardTarget) {
+      el.cardModeHint.textContent = "Click a card to play or arm as a trap.";
+    }
 
     hand.forEach((cardId, handIdx) => {
       const def = CARD_CATALOG[cardId] || {
         name: cardId,
         family: "bluff",
-        icon: "✦",
         cost: 1,
+        trapEligible: true,
         desc: "Rule Breaker card.",
       };
       const affordable = momentum >= def.cost;
@@ -655,8 +780,8 @@
       const card = document.createElement("article");
       card.className = "game-card";
       card.dataset.family = def.family;
-      if (isMyTurn && affordable) card.classList.add("playable");
-      if (!affordable) card.classList.add("locked");
+      if (isMyTurn && affordable && !cardUsedThisTurn) card.classList.add("playable");
+      if (!affordable || cardUsedThisTurn) card.classList.add("locked");
       if (isSelected) card.classList.add("selected");
       card.title = def.desc;
 
@@ -666,19 +791,15 @@
         renderHand(selfState, isMyTurn);
       });
 
-      const top = document.createElement("div");
-      top.className = "card-top";
-      top.innerHTML = `<span class="card-family">${def.icon} ${def.family}</span><span class="card-cost">${def.cost}⚡</span>`;
-
-      const name = document.createElement("div");
-      name.className = "card-name";
-      name.textContent = def.name;
-
-      const desc = document.createElement("p");
-      desc.className = "card-desc";
-      desc.textContent = def.desc;
-
-      card.append(top, name, desc);
+      card.innerHTML = `
+        <div class="card-top">
+          <span class="card-family">${def.family}</span>
+          <span class="card-cost">${def.cost}⚡</span>
+        </div>
+        <div class="card-emblem">${CARD_EMBLEMS[cardId] || "✦"}</div>
+        <div class="card-name">${def.name}</div>
+        <p class="card-desc">${def.desc}</p>
+      `;
 
       if (!affordable && !isSelected) {
         const lock = document.createElement("div");
@@ -695,17 +816,13 @@
         playBtn.type = "button";
         playBtn.className = "btn btn-primary";
         playBtn.textContent = def.targeted ? "Select Piece" : "Play Now";
+
         let disableReason = null;
-        if (!affordable) {
-          disableReason = `Need ${def.cost}⚡ Momentum`;
-        } else if (cardId === "tax_collector") {
-          if (!isMyTurn) {
-            disableReason = "Wait for your turn";
-          } else if ((gameState?.move_count || 0) === 0) {
-            disableReason = "No previous move to undo";
-          } else if (gameState?.last_move_card_altered) {
-            disableReason = "Cannot tax a card-altered turn";
-          }
+        if (!isMyTurn) disableReason = "Wait for your turn";
+        else if (cardUsedThisTurn) disableReason = "1 card per turn used";
+        else if (!affordable) disableReason = `Need ${def.cost}⚡ Momentum`;
+        else if (cardId === "tax_collector" && (gameState?.move_count || 0) === 0) {
+          disableReason = "No previous move to undo";
         }
         playBtn.disabled = Boolean(disableReason);
         if (disableReason) {
@@ -716,22 +833,32 @@
           e.stopPropagation();
           onPlayCard(cardId);
         });
+        bar.appendChild(playBtn);
 
-        const trapBtn = document.createElement("button");
-        trapBtn.type = "button";
-        trapBtn.className = "btn";
-        trapBtn.textContent = trapArmed ? "Trap Slot Full" : "Set as Trap (1⚡)";
-        trapBtn.disabled = trapArmed || momentum < 1;
-        trapBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          sendWS({ type: "SET_TRAP", card_id: cardId });
-          playSfx("card_play");
-          showCastBanner(cardId, "TRAP ARMED", "Hidden face-down for 1⚡ Momentum.");
-          selectedCardIndex = null;
-          addLog("Armed a face-down trap (-1⚡).");
-        });
+        if (def.trapEligible !== false) {
+          const trapBtn = document.createElement("button");
+          trapBtn.type = "button";
+          trapBtn.className = "btn";
+          let trapDisableReason = null;
+          if (!isMyTurn) trapDisableReason = "Wait for your turn";
+          else if (cardUsedThisTurn) trapDisableReason = "1 card per turn used";
+          else if (trapArmed) trapDisableReason = "Trap Slot Full";
+          else if (momentum < 1) trapDisableReason = "Need 1⚡ Momentum";
 
-        bar.append(playBtn, trapBtn);
+          trapBtn.textContent = trapDisableReason || "Set as Trap (1⚡)";
+          trapBtn.disabled = Boolean(trapDisableReason);
+          if (trapDisableReason) trapBtn.title = trapDisableReason;
+          trapBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            sendWS({ type: "SET_TRAP", card_id: cardId });
+            playSfx("card_play");
+            showCastBanner(cardId, "TRAP ARMED", "Hidden face-down for 1⚡ Momentum.");
+            selectedCardIndex = null;
+            addLog("Armed face-down trap (-1⚡)");
+          });
+          bar.appendChild(trapBtn);
+        }
+
         card.appendChild(bar);
       }
 
@@ -742,6 +869,8 @@
   function renderGameState() {
     if (!gameState) return;
     boardMap = parseFen(gameState.fen);
+    const matDiff = computeMaterialAndCaptured();
+    updateEvalBar(matDiff);
 
     const isSpectator = myColorKey() === null;
     const selfKey = myColorKey() || "white";
@@ -750,11 +879,14 @@
     const oppState = gameState.players[oppKey];
     const isMyTurn = !isSpectator && gameState.turn === selfKey && !gameState.is_game_over;
 
+    el.headerRoomCode.textContent = currentRoom;
     el.turnCounter.textContent = `Move ${gameState.turn_number}`;
-    el.turnBarMeta.textContent = `Turn ${gameState.turn_number}`;
+    el.turnBarMeta.textContent = `MOVE ${gameState.turn_number}`;
     el.llmBudget.textContent = `AI ${gameState.llm_calls_used || 0}/10`;
-    el.spectatorCount.textContent = `${gameState.spectator_count || 0} watching`;
+    el.spectatorCount.textContent = `${gameState.spectator_count || 0} LIVE`;
 
+    el.selfAvatar.textContent = selfKey === "white" ? "♔" : "♚";
+    el.oppAvatar.textContent = oppKey === "white" ? "♔" : "♚";
     el.selfLabel.textContent = isSpectator ? "WHITE" : `You (${selfKey.toUpperCase()})`;
     el.oppLabel.textContent = `Opponent (${oppKey.toUpperCase()})`;
 
@@ -762,33 +894,33 @@
     el.oppTurnBadge.classList.toggle("hidden", gameState.turn !== oppKey);
     el.selfHud.classList.toggle("active-turn", isMyTurn);
     el.oppStrip.classList.toggle("active-turn", gameState.turn === oppKey && !gameState.is_game_over);
-
+    el.boardFrame.classList.toggle("your-turn", isMyTurn);
     el.turnBar.classList.toggle("your-turn", isMyTurn);
+
     if (gameState.is_game_over) {
       el.turnBarText.textContent = "MATCH COMPLETE";
     } else if (isSpectator) {
       el.turnBarText.textContent = `SPECTATING · ${gameState.turn.toUpperCase()} TO MOVE`;
+    } else if (gameState.is_check && isMyTurn) {
+      el.turnBarText.textContent = "⚠ CHECK! Protect your King";
     } else {
-      el.turnBarText.textContent = isMyTurn ? "⚡ YOUR TURN — Move or play a card" : "OPPONENT'S TURN";
+      el.turnBarText.textContent = isMyTurn ? "⚡ YOUR TURN — Play a card or move" : "OPPONENT'S TURN";
     }
 
-    // Momentum diff animation
     const curMom = selfState.momentum || 0;
     const animateMom = prevSelfMomentum !== null && prevSelfMomentum !== curMom && !isSpectator;
-    if (animateMom) {
-      spawnMomentumFloat(curMom - prevSelfMomentum);
-    }
+    if (animateMom) spawnMomentumFloat(curMom - prevSelfMomentum);
     prevSelfMomentum = curMom;
 
     renderPips(el.selfPips, curMom, animateMom);
-    el.momentumCount.textContent = `${curMom}/5`;
+    el.momentumCount.textContent = String(curMom);
     renderPips(el.oppPips, oppState.momentum || 0, false);
     el.oppMomentumNum.textContent = String(oppState.momentum || 0);
 
     // Opponent trap slot (always hidden ID!)
     const oppArmed = Boolean(oppState.trap_view?.armed);
     el.oppTrapSlot.classList.toggle("armed", oppArmed);
-    el.oppTrapLabel.textContent = oppArmed ? "TRAP ARMED!" : "No Trap";
+    el.oppTrapLabel.textContent = oppArmed ? "TRAP ARMED!" : "Trap Empty";
 
     // Self trap slot
     const selfArmed = Boolean(selfState.active_trap || selfState.trap_view?.armed);
@@ -800,10 +932,10 @@
       el.selfTrapLabel.textContent = selfArmed ? "Trap Armed" : "Trap Empty";
     }
 
-    // Badges & banners (loaded_dice + tax_collector)
+    // Status chips & floating banners
     if (selfState.forced_piece_type) {
       const name = PIECE_TYPE_NAMES[selfState.forced_piece_type] || "Piece";
-      el.selfForcedBadge.textContent = `Forced: ${name}`;
+      el.selfForcedBadge.textContent = `FORCED: ${name}`;
       el.selfForcedBadge.classList.remove("hidden");
       if (!isSpectator) {
         el.forcedBanner.textContent = `🎲 Loaded Dice! You must move a ${name} (if legal).`;
@@ -812,10 +944,10 @@
         el.forcedBanner.classList.add("hidden");
       }
     } else if (selfState.banned_move_uci) {
-      el.selfForcedBadge.textContent = `No ${selfState.banned_move_uci}`;
+      el.selfForcedBadge.textContent = `BANNED: ${selfState.banned_move_uci}`;
       el.selfForcedBadge.classList.remove("hidden");
       if (!isSpectator) {
-        el.forcedBanner.textContent = `⏳ Tax Collector! Pick a move other than ${selfState.banned_move_uci}.`;
+        el.forcedBanner.textContent = `⏳ Tax Collector! Play anything except ${selfState.banned_move_uci}.`;
         el.forcedBanner.classList.remove("hidden");
       } else {
         el.forcedBanner.classList.add("hidden");
@@ -825,23 +957,25 @@
       el.forcedBanner.classList.add("hidden");
     }
 
+    el.oppForcedBadge.classList.toggle("hidden", !oppState.forced_piece_type);
     if (oppState.forced_piece_type) {
-      el.oppForcedBadge.textContent = `Forced: ${PIECE_TYPE_NAMES[oppState.forced_piece_type] || "Piece"}`;
-      el.oppForcedBadge.classList.remove("hidden");
-    } else {
-      el.oppForcedBadge.classList.add("hidden");
+      el.oppForcedBadge.textContent = `FORCED: ${PIECE_TYPE_NAMES[oppState.forced_piece_type] || "Piece"}`;
     }
 
-    if (selfState.shielded_square) {
-      el.selfShieldBadge.textContent = `🛡 ${selfState.shielded_square}`;
-      el.selfShieldBadge.classList.remove("hidden");
-    } else {
-      el.selfShieldBadge.classList.add("hidden");
-    }
+    el.oppShieldBadge.classList.toggle("hidden", !oppState.shielded_square);
+    if (oppState.shielded_square) el.oppShieldBadge.textContent = `🛡 ${oppState.shielded_square}`;
+
+    el.selfShieldBadge.classList.toggle("hidden", !selfState.shielded_square);
+    if (selfState.shielded_square) el.selfShieldBadge.textContent = `🛡 ${selfState.shielded_square}`;
 
     const smokeActive = !isSpectator && Boolean(selfState.smoke_hidden_last_move);
     el.smokeBanner.classList.toggle("hidden", !smokeActive);
     el.targetingBanner.classList.toggle("hidden", !pendingCardTarget);
+    if (pendingCardTarget === "bait") {
+      el.targetingBanner.innerHTML = '🪤 Click a friendly non-King piece to set as Bait <span>(Esc to cancel)</span>';
+    } else if (pendingCardTarget === "bodyguard") {
+      el.targetingBanner.innerHTML = '🛡 Click a friendly non-King piece to shield <span>(Esc to cancel)</span>';
+    }
 
     renderBoard();
     renderHand(isSpectator ? { hand: [], momentum: 0 } : selfState, isMyTurn);
@@ -851,7 +985,6 @@
   function cancelTargeting() {
     pendingCardTarget = null;
     el.targetingBanner.classList.add("hidden");
-    el.cardModeHint.textContent = "Click a card to inspect, play, or arm as a trap.";
     renderGameState();
   }
 
@@ -860,19 +993,15 @@
     const myColor = myColorKey();
     if (!myColor) return;
 
-    if (pendingCardTarget === "bodyguard") {
-      sendWS({
-        type: "PLAY_CARD",
-        card_id: "bodyguard",
-        target_square: sq,
-      });
+    if (pendingCardTarget === "bodyguard" || pendingCardTarget === "bait") {
+      sendWS({ type: "PLAY_CARD", card_id: pendingCardTarget, target_square: sq });
       selectedCardIndex = null;
       cancelTargeting();
       return;
     }
 
     if (gameState.turn !== myColor) {
-      addLog("It is not your turn.");
+      addLog("Not your turn.");
       return;
     }
 
@@ -906,10 +1035,8 @@
   }
 
   function onPlayCard(cardId) {
-    const def = CARD_CATALOG[cardId];
-    if (cardId === "bodyguard") {
-      pendingCardTarget = "bodyguard";
-      el.cardModeHint.textContent = "Targeting mode — click a friendly non-King piece (Esc to cancel).";
+    if (cardId === "bodyguard" || cardId === "bait") {
+      pendingCardTarget = cardId;
       renderGameState();
       return;
     }
@@ -936,19 +1063,20 @@
     el.draftSubtitle.textContent =
       offer.reason === "major_capture"
         ? "Major capture bonus! Draft 1 Rule Breaker card."
-        : "Turn interval bonus! Draft 1 Rule Breaker card.";
+        : "Max Momentum (5⚡) reached! Draft 1 Rule Breaker card.";
 
     el.draftOptions.innerHTML = "";
     for (const cardId of offer.options) {
-      const def = CARD_CATALOG[cardId] || { name: cardId, family: "bluff", icon: "✦", cost: 1, desc: "" };
+      const def = CARD_CATALOG[cardId] || { name: cardId, family: "bluff", cost: 1, desc: "" };
       const card = document.createElement("article");
       card.className = "game-card draft-choice playable";
       card.dataset.family = def.family;
       card.innerHTML = `
         <div class="card-top">
-          <span class="card-family">${def.icon} ${def.family}</span>
+          <span class="card-family">${def.family}</span>
           <span class="card-cost">${def.cost}⚡</span>
         </div>
+        <div class="card-emblem">${CARD_EMBLEMS[cardId] || "✦"}</div>
         <div class="card-name">${def.name}</div>
         <p class="card-desc">${def.desc}</p>
       `;
@@ -973,7 +1101,7 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "btn discard-btn";
-        btn.textContent = def ? `${def.icon} ${def.name}` : hCard;
+        btn.textContent = def ? def.name : hCard;
         btn.addEventListener("click", () => {
           draftDiscard = hCard;
           el.discardOptions.querySelectorAll(".discard-btn").forEach((b) => b.classList.remove("selected"));
@@ -1034,36 +1162,34 @@
 
     ws.addEventListener("open", () => {
       reconnectAttempts = 0;
-      setStatus(true, `Live · ${currentRoom}`);
-      addLog(`Connected to room "${currentRoom}".`);
+      el.lobbyModal.classList.add("hidden");
+      el.headerRoomCode.textContent = currentRoom;
+      setStatus(true, `LIVE`);
+      addLog(`Joined ${currentRoom}`);
       if (currentRole !== "spectator") {
-        sendWS({ type: "SET_PERSONA", persona: el.personaSelect.value });
-        sendWS({ type: "SET_TONE", tone: el.toneSelect.value });
+        sendWS({ type: "SET_PERSONA", persona: currentPersona });
+        sendWS({ type: "SET_TONE", tone: currentTone });
         sendWS({ type: "TOGGLE_MUTE", muted });
       }
     });
 
     ws.addEventListener("message", (event) => {
       let msg;
-      try {
-        msg = JSON.parse(event.data);
-      } catch {
-        return;
-      }
+      try { msg = JSON.parse(event.data); } catch { return; }
       handleServerMessage(msg);
     });
 
     ws.addEventListener("close", () => {
-      setStatus(false, "Disconnected");
+      setStatus(false, "Offline");
       if (!manualClose) {
         reconnectAttempts += 1;
         const delay = Math.min(8000, 1000 * 2 ** Math.min(reconnectAttempts, 3));
-        addLog(`Dropped. Reconnecting in ${Math.round(delay / 1000)}s…`);
+        addLog(`Reconnecting in ${Math.round(delay / 1000)}s…`);
         reconnectTimer = setTimeout(connect, delay);
       }
     });
 
-    ws.addEventListener("error", () => setStatus(false, "Socket Error"));
+    ws.addEventListener("error", () => setStatus(false, "Error"));
   }
 
   function handleServerMessage(msg) {
@@ -1075,32 +1201,38 @@
         renderGameState();
         break;
 
+      case "bait_triggered":
+        playSfx("trap");
+        if (p.owner === myColorKey()) spawnMomentumFloat(p.bonus || 2, "BAIT!");
+        showCastBanner("bait", p.from_trap ? "BAIT TRAP SPRUNG" : "TOOK THE BAIT!", p.message);
+        addCommentary("OFFICIAL REF", "BAIT!", p.message || "+2⚡ Momentum!", "hype", "BAIT +2⚡");
+        addLog(`🪤 ${p.message || "Bait +2⚡"}`);
+        break;
+
       case "card_result":
         playSfx("card_play");
         showCastBanner(p.card_id, `${(p.actor || "").toUpperCase()} PLAYED`, p.message);
         addLog(`${p.actor?.toUpperCase()}: ${p.message}`);
-        if (p.card_id === "panic_button" && Array.isArray(p.effect_data?.swapped)) {
-          clearTimeout(swappedTimer);
-          swappedHighlight = new Set(p.effect_data.swapped);
-          renderBoard();
-          swappedTimer = setTimeout(() => {
-            swappedHighlight.clear();
-            renderBoard();
-          }, 1600);
+        if (p.card_id === "x_ray") {
+          const ev = p.effect_data?.revealed_eval;
+          if (typeof ev === "number") updateEvalBar(ev);
+          const evText = ev === null || ev === undefined ? "pending" : Number(ev).toFixed(2);
+          const trapInfo = p.effect_data?.revealed_trap
+            ? `Trap: ${p.effect_data.revealed_trap.replace("_", " ").toUpperCase()}`
+            : "No trap armed";
+          addCommentary(currentPersona, "X-RAY", `Eval ${evText} · ${trapInfo}`, "hype", "X-RAY");
         }
-        if (p.card_id === "x_ray" && p.effect_data?.revealed_eval !== undefined) {
-          const ev =
-            p.effect_data.revealed_eval === null
-              ? "pending"
-              : Number(p.effect_data.revealed_eval).toFixed(2);
-          addCommentary(
-            el.personaSelect.value,
-            "X-RAY",
-            `Stockfish eval: ${ev}`,
-            "hype",
-            "X-RAY"
-          );
-        }
+        break;
+
+      case "tax_applied":
+        addCommentary("OFFICIAL REF", "TAXED", p.message || "Last move rewound!", "blunder", "TAX COLLECTOR");
+        break;
+
+      case "card_fizzled":
+      case "trap_fizzled":
+        showCastBanner(p.card_id || "tax_collector", msg.type === "trap_fizzled" ? "TRAP FIZZLED" : "CARD FIZZLED", p.message);
+        addCommentary("OFFICIAL REF", "FIZZLED", p.message || "Card refunded.", "banter", "FIZZLED");
+        addLog(`FIZZLED: ${p.message}`);
         break;
 
       case "trap_event": {
@@ -1108,33 +1240,22 @@
         el.oppTrapSlot.classList.add("flipping");
         setTimeout(() => el.oppTrapSlot.classList.remove("flipping"), 650);
         const trapName = CARD_CATALOG[p.card_id]?.name || "SURPRISE!";
-        showFlash("TRAP FLIPPED", trapName, p.message, true);
-        addCommentary(
-          "OFFICIAL REF",
-          "TRAP FLIP",
-          p.message || "A trap just sprang!",
-          "blunder",
-          `TRAP: ${trapName.toUpperCase()}`
-        );
+        showFlash("TRAP FLIPPED", trapName.toUpperCase(), p.message, true);
+        addCommentary("OFFICIAL REF", "TRAP FLIP", p.message || "Trap sprung!", "blunder", `TRAP: ${trapName.toUpperCase()}`);
         addLog(`TRAP: ${p.message}`);
         break;
       }
 
       case "blunder_flash":
         playSfx("blunder");
+        if (p.fake) glitchEvalBar();
         showFlash(
           p.fake ? "FAKE ALERT" : "BLUNDER",
-          p.fake ? "BLUNDER DETECTED!!" : "EVAL COLLAPSE",
-          p.fake ? "Was that a Gaslight Signal?" : "Huge swing on the board.",
+          p.fake ? "?? BLUNDER -9.4" : "EVAL COLLAPSE",
+          p.fake ? "Gaslight Signal fired — don't trust the sirens!" : "Massive swing on the board.",
           false
         );
-        addCommentary(
-          "gaslight_coach",
-          p.fake ? "FAKE ALERT" : "BLUNDER",
-          p.fake ? "False alarm — psychological warfare!" : "Alarm bells ringing!",
-          p.fake ? "fake" : "blunder",
-          p.fake ? "GASLIGHT SIGNAL" : "EVAL SWING"
-        );
+        addCommentary("gaslight_coach", p.fake ? "FAKE ALERT" : "BLUNDER", "Alarm bells ringing!", p.fake ? "fake" : "blunder", p.fake ? "GASLIGHT SIGNAL" : "BLUNDER");
         break;
 
       case "draft_offer":
@@ -1161,13 +1282,10 @@
               : isBlunder
                 ? "BLUNDER"
                 : moodKey.toUpperCase();
-          const chip = p.event_type
-            ? p.event_type.replace("_", " ").toUpperCase()
-            : null;
-          addCommentary(p.persona || "esports_caster", moodLabel, p.text, moodKey, chip);
-          if (p.audio_url && !muted) {
-            new Audio(p.audio_url).play().catch(() => {});
-          } else if (isBlunder) {
+          const chip = p.event_type ? p.event_type.replace("_", " ").toUpperCase() : null;
+          addCommentary(p.persona || currentPersona, moodLabel, p.text, moodKey, chip);
+          if (p.audio_url && !muted) new Audio(p.audio_url).play().catch(() => {});
+          else if (isBlunder) {
             playSfx("blunder");
             triggerShake(true);
           }
@@ -1183,54 +1301,33 @@
         el.posterLink.href = `/api/poster/${encodeURIComponent(currentRoom)}`;
         el.posterLink.setAttribute("download", `gilded-gambit-${currentRoom}.png`);
         el.gameoverModal.classList.remove("hidden");
-        addCommentary("OFFICIAL REF", "FINAL", `Game Over! Result: ${p.result || "complete"}.`, "hype");
-        addLog(`Game Over: ${p.result || "complete"}.`);
+        addCommentary("OFFICIAL REF", "FINAL", `Game Over! Result: ${p.result || "complete"}.`, "hype", "GG");
+        addLog(`Game Over: ${p.result || "complete"}`);
         break;
       }
 
-      case "tax_applied":
-        addCommentary(
-          "OFFICIAL REF",
-          "TAX APPLIED",
-          p.message || "Last move rewound — play a different legal move!",
-          "blunder",
-          "TAX COLLECTOR"
-        );
-        break;
-
-      case "card_fizzled":
-      case "trap_fizzled":
-        showCastBanner(
-          p.card_id || "tax_collector",
-          msg.type === "trap_fizzled" ? "TRAP FIZZLED" : "CARD FIZZLED",
-          p.message || "No alternative legal move existed — ban cleared."
-        );
-        addCommentary(
-          "OFFICIAL REF",
-          "FIZZLED",
-          p.message || "Ban fizzled — no alternative move exists.",
-          "banter",
-          "FIZZLED"
-        );
-        addLog(`FIZZLED: ${p.message}`);
-        break;
-
       case "error":
-        showCastBanner("tax_collector", "ACTION REJECTED", p.message || "Action rejected.");
-        addLog(`⚠️ ${p.message || "Action rejected."}`);
+        showCastBanner("tax_collector", "REJECTED", p.message || "Action rejected.");
+        addLog(`! ${p.message || "Action rejected."}`);
         break;
 
-      default:
-        break;
+      default: break;
     }
   }
 
   // -------- Event Listeners --------
+  el.roleGrid.querySelectorAll(".role-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      currentRole = btn.dataset.role;
+      el.roleGrid.querySelectorAll(".role-card").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+    });
+  });
+
   el.joinForm.addEventListener("submit", (e) => {
     e.preventDefault();
     ensureAudio();
     currentRoom = el.roomInput.value.trim() || "gambit-1";
-    currentRole = el.roleSelect.value;
     selectedSquare = null;
     dragFromSquare = null;
     legalTargets.clear();
@@ -1240,18 +1337,47 @@
     connect();
   });
 
-  el.personaSelect.addEventListener("change", () => {
-    sendWS({ type: "SET_PERSONA", persona: el.personaSelect.value });
+  el.openLobbyBtn.addEventListener("click", () => el.lobbyModal.classList.remove("hidden"));
+
+  el.copyLinkBtn.addEventListener("click", async () => {
+    const shareUrl = `${window.location.origin}/?room=${encodeURIComponent(currentRoom)}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      el.copyLinkBtn.textContent = "COPIED!";
+      setTimeout(() => { el.copyLinkBtn.textContent = "COPY LINK"; }, 1400);
+    } catch {
+      window.prompt("Copy room link:", shareUrl);
+    }
   });
 
-  el.toneSelect.addEventListener("change", () => {
-    sendWS({ type: "SET_TONE", tone: el.toneSelect.value });
+  el.headerRematchBtn.addEventListener("click", () => {
+    sendWS({ type: "REMATCH" });
+    el.gameoverModal.classList.add("hidden");
+  });
+
+  el.personaPills.querySelectorAll(".toggle-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      currentPersona = btn.dataset.persona;
+      el.personaAvatar.textContent = PERSONA_AVATARS[currentPersona] || "🎙";
+      el.personaPills.querySelectorAll(".toggle-pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      sendWS({ type: "SET_PERSONA", persona: currentPersona });
+    });
+  });
+
+  el.tonePills.querySelectorAll(".toggle-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      currentTone = btn.dataset.tone;
+      el.tonePills.querySelectorAll(".toggle-pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      sendWS({ type: "SET_TONE", tone: currentTone });
+    });
   });
 
   el.muteBtn.addEventListener("click", () => {
     muted = !muted;
     el.muteBtn.setAttribute("aria-pressed", String(muted));
-    el.muteBtn.textContent = muted ? "🔇 Off" : "🔊 On";
+    el.muteBtn.textContent = muted ? "🔇 Muted" : "🔊 SFX + Voice";
     sendWS({ type: "TOGGLE_MUTE", muted });
   });
 
@@ -1267,16 +1393,22 @@
   el.rematchBtn.addEventListener("click", () => {
     sendWS({ type: "REMATCH" });
     el.gameoverModal.classList.add("hidden");
-    addLog("Starting a fresh rematch!");
   });
 
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && pendingCardTarget) {
-      cancelTargeting();
-    }
+    if (e.key === "Escape" && pendingCardTarget) cancelTargeting();
   });
 
-  // Initial board render
+  // Pre-fill room code from ?room=... URL parameter if shared!
+  const urlRoom = new URLSearchParams(window.location.search).get("room");
+  if (urlRoom) {
+    currentRoom = urlRoom.slice(0, 32);
+    el.roomInput.value = currentRoom;
+    el.headerRoomCode.textContent = currentRoom;
+  }
+
+  // Initial board render behind lobby modal
   boardMap = parseFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+  computeMaterialAndCaptured();
   renderBoard();
 })();

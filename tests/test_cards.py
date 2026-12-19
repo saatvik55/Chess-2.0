@@ -71,13 +71,22 @@ def test_momentum_economy_and_clamping() -> None:
 
 
 def test_draft_triggers_and_full_hand_discard() -> None:
-    assert should_trigger_draft(1, None) is None
-    assert should_trigger_draft(4, None) == "interval"
-    assert should_trigger_draft(2, chess.QUEEN) == "major_capture"
-    assert should_trigger_draft(3, chess.ROOK) == "major_capture"
+    assert should_trigger_draft(None, prev_momentum=2, new_momentum=3) is None
+    assert should_trigger_draft(None, prev_momentum=5, new_momentum=5) is None
+    assert (
+        should_trigger_draft(None, prev_momentum=4, new_momentum=5) == "momentum_full"
+    )
+    assert (
+        should_trigger_draft(chess.QUEEN, prev_momentum=1, new_momentum=4)
+        == "major_capture"
+    )
+    assert (
+        should_trigger_draft(chess.ROOK, prev_momentum=1, new_momentum=4)
+        == "major_capture"
+    )
 
     player = _make_player(hand=[CardId.X_RAY, CardId.BODYGUARD, CardId.SMOKE_BOMB])
-    offer = create_draft_offer(player, reason="interval", rng=random.Random(7))
+    offer = create_draft_offer(player, reason="momentum_full", rng=random.Random(7))
     assert len(offer.options) == 2
     assert offer.requires_discard is True
 
@@ -122,17 +131,60 @@ def test_trap_placement_projection_and_trigger() -> None:
     assert after.active_trap is None
 
 
-def test_panic_button_never_swaps_pinned_pawns() -> None:
-    # White pawn on e2 is pinned by Black rook on e8 to White king on e1.
-    board = chess.Board("4r3/8/8/8/8/8/P3P3/4K3 w - - 0 1")
-    white = _make_player(ColorSide.WHITE, hand=[CardId.PANIC_BUTTON], momentum=2)
+def test_bait_valid_and_invalid_targets() -> None:
+    board = chess.Board()
+    white = _make_player(ColorSide.WHITE, hand=[CardId.BAIT], momentum=3)
     black = _make_player(ColorSide.BLACK)
 
-    next_board, _w, _b, result = execute_card_effect(
-        board, white, black, CardId.PANIC_BUTTON, rng=random.Random(1)
+    # Missing target_square -> fail cleanly
+    _, w_miss, _, res_miss = play_card(board, white, black, CardId.BAIT)
+    assert res_miss.success is False
+    assert CardId.BAIT in w_miss.hand
+    assert w_miss.momentum == 3
+
+    # Empty square -> fail cleanly
+    _, w_empty, _, res_empty = play_card(
+        board, white, black, CardId.BAIT, target_square="e4"
     )
-    assert result.success is False
+    assert res_empty.success is False
+    assert CardId.BAIT in w_empty.hand
+
+    # Enemy piece -> fail cleanly
+    _, w_enemy, _, res_enemy = play_card(
+        board, white, black, CardId.BAIT, target_square="e7"
+    )
+    assert res_enemy.success is False
+    assert CardId.BAIT in w_enemy.hand
+
+    # Friendly King -> fail cleanly
+    _, w_king, _, res_king = play_card(
+        board, white, black, CardId.BAIT, target_square="e1"
+    )
+    assert res_king.success is False
+    assert CardId.BAIT in w_king.hand
+
+    # Valid friendly non-King piece (e2 pawn) -> success, costs 1 Momentum
+    next_board, w_ok, _b_ok, res_ok = play_card(
+        board, white, black, CardId.BAIT, target_square="e2"
+    )
+    assert res_ok.success is True
+    assert w_ok.bait_square == "e2"
+    assert w_ok.momentum == 2
+    assert CardId.BAIT not in w_ok.hand
     assert next_board.fen() == board.fen()
+
+
+def test_bait_trap_grants_bonus_momentum_clamped_at_five() -> None:
+    board = chess.Board()
+    white = _make_player(ColorSide.WHITE, hand=[], momentum=4)
+    black = _make_player(ColorSide.BLACK)
+
+    _, w_after, _, res = execute_card_effect(
+        board, white, black, CardId.BAIT, from_trap=True
+    )
+    assert res.success is True
+    assert res.effect_data["bait_bonus"] == 2
+    assert w_after.momentum == 5
 
 
 def test_double_tap_blocks_illegal_double_capture() -> None:
@@ -214,7 +266,7 @@ def test_tax_collector_empty_stack_and_insufficient_momentum() -> None:
     assert still_b.momentum == 1
 
 
-def test_tax_collector_double_tax_and_card_altered_guards() -> None:
+def test_tax_collector_double_tax_and_ply_count_rollback() -> None:
     board = chess.Board()
     board.push_uci("e2e4")
     board.push_uci("d7d5")
@@ -232,16 +284,90 @@ def test_tax_collector_double_tax_and_card_altered_guards() -> None:
     assert "same move twice" in res_dup.message.lower()
     assert CardId.TAX_COLLECTOR in w_same.hand
 
-    _, w_alt, _, res_alt = play_card(
-        board,
-        white,
-        black,
+    # Atomic 2-ply rollback of a Double Tap turn (e.g., Black pushed d7d5 then d5d4).
+    dt_board = chess.Board("4k3/3p4/8/8/8/8/8/4K3 b - - 0 1")
+    dt_board.push_uci("d7d5")
+    dt_board.turn = chess.BLACK
+    dt_board.push_uci("d5d4")
+    white_dt = _make_player(ColorSide.WHITE, hand=[CardId.TAX_COLLECTOR], momentum=4)
+    black_dt = _make_player(ColorSide.BLACK, momentum=3)
+
+    rewound, w_after, b_after, res_dt = play_card(
+        dt_board,
+        white_dt,
+        black_dt,
         CardId.TAX_COLLECTOR,
-        last_move_card_altered=True,
+        last_turn_ply_count=2,
     )
-    assert res_alt.success is False
-    assert "card-altered" in res_alt.message.lower()
-    assert CardId.TAX_COLLECTOR in w_alt.hand
+    assert res_dt.success is True
+    assert res_dt.effect_data["plies_popped"] == 2
+    assert b_after.banned_move_uci == "d7d5"
+    assert rewound.turn == chess.BLACK
+    assert w_after.momentum == 2
+
+
+def test_active_only_cards_rejected_as_traps() -> None:
+    for active_card in (CardId.DOUBLE_TAP, CardId.SMOKE_BOMB, CardId.X_RAY):
+        player = _make_player(hand=[active_card], momentum=3)
+        with pytest.raises(ValueError, match="active-only"):
+            place_trap(player, active_card, turn_number=1)
+
+
+def test_bodyguard_and_bait_square_exclusivity() -> None:
+    board = chess.Board()
+    white = _make_player(
+        ColorSide.WHITE, hand=[CardId.BODYGUARD, CardId.BAIT], momentum=5
+    )
+    black = _make_player(ColorSide.BLACK)
+
+    board, white, black, res_shield = play_card(
+        board, white, black, CardId.BODYGUARD, target_square="e2"
+    )
+    assert res_shield.success is True
+    assert white.shielded_square == "e2"
+
+    _, white_after, _, res_bait = play_card(
+        board, white, black, CardId.BAIT, target_square="e2"
+    )
+    assert res_bait.success is False
+    assert "shield" in res_bait.message.lower()
+    assert CardId.BAIT in white_after.hand
+
+
+def test_bodyguard_bypassed_when_only_check_evasion() -> None:
+    # Black king on h8 is checked by White rook on h7; f7 covers g8 & g7, so only Kxh7 is legal.
+    board = chess.Board("7k/5K1R/8/8/8/8/8/8 b - - 0 1")
+    legal = [m.uci() for m in board.legal_moves]
+    assert legal == ["h8h7"]
+
+    white = _make_player(ColorSide.WHITE, momentum=2).model_copy(
+        update={"shielded_square": "h7"}
+    )
+    black = _make_player(ColorSide.BLACK, momentum=2)
+    allowed, reason = is_move_allowed_by_effects(
+        board, chess.Move.from_uci("h8h7"), black, white
+    )
+    assert allowed is True
+    assert reason is None
+
+
+def test_x_ray_clears_smoke_and_reveals_trap() -> None:
+    board = chess.Board()
+    white = _make_player(ColorSide.WHITE, hand=[CardId.X_RAY], momentum=3).model_copy(
+        update={"smoke_hidden_last_move": True}
+    )
+    black_armed = place_trap(
+        _make_player(ColorSide.BLACK, hand=[CardId.TAX_COLLECTOR], momentum=3),
+        CardId.TAX_COLLECTOR,
+        turn_number=2,
+    )
+    _, next_w, _, res = play_card(
+        board, white, black_armed, CardId.X_RAY, last_move_eval=1.25
+    )
+    assert res.success is True
+    assert next_w.smoke_hidden_last_move is False
+    assert res.effect_data["revealed_trap"] == "tax_collector"
+    assert res.effect_data["revealed_eval"] == 1.25
 
 
 def test_tax_collector_reverts_momentum_and_restores_castling_and_ep() -> None:
@@ -284,8 +410,10 @@ def test_tax_collector_fizzles_when_only_one_legal_reply() -> None:
     black = _make_player(ColorSide.BLACK, momentum=1)
 
     rewound, next_w, next_b, res = play_card(board, white, black, CardId.TAX_COLLECTOR)
-    assert res.success is True
+    assert res.success is False
     assert res.effect_data["fizzled"] is True
+    assert res.effect_data["refund"] is True
+    assert CardId.TAX_COLLECTOR in next_w.hand
+    assert next_w.momentum == 3
     assert next_b.banned_move_uci is None
-    assert next_w.momentum == 1
-    assert rewound.turn == chess.BLACK
+    assert rewound.fen() == board.fen()

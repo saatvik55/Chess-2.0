@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import random
 import uuid
 from typing import Literal
@@ -26,7 +25,26 @@ MAX_MOMENTUM = 5
 MAX_HAND_SIZE = 3
 STARTING_HAND_SIZE = 3
 TRAP_SET_COST = 1
-DRAFT_INTERVAL_TURNS = 4
+DRAFT_INTERVAL_TURNS = (
+    0  # Disabled; drafts trigger on Q/R capture or hitting 5 Momentum.
+)
+
+PIECE_VALUES: dict[chess.PieceType, int] = {
+    chess.PAWN: 1,
+    chess.KNIGHT: 3,
+    chess.BISHOP: 3,
+    chess.ROOK: 5,
+    chess.QUEEN: 9,
+    chess.KING: 0,
+}
+
+TRAP_TRIGGERS_BY_CARD: dict[CardId, tuple[TrapTrigger, ...]] = {
+    CardId.TAX_COLLECTOR: (TrapTrigger.ON_CAPTURE, TrapTrigger.ON_CROSS_CENTER),
+    CardId.BODYGUARD: (TrapTrigger.ON_CROSS_CENTER,),
+    CardId.BAIT: (TrapTrigger.ON_CAPTURE,),
+    CardId.GASLIGHT_SIGNAL: (TrapTrigger.ON_CAPTURE, TrapTrigger.ON_CROSS_CENTER),
+    CardId.LOADED_DICE: (TrapTrigger.ON_CAPTURE, TrapTrigger.ON_CROSS_CENTER),
+}
 
 MAJOR_PIECES: frozenset[chess.PieceType] = frozenset({chess.QUEEN, chess.ROOK})
 MINOR_OR_PAWN_PIECES: frozenset[chess.PieceType] = frozenset(
@@ -47,13 +65,14 @@ CARD_DECK: dict[CardId, CardDef] = {
         family=CardFamily.TIME,
         cost=3,
         description="Move the same pawn twice in one turn if legal; cannot capture twice.",
+        trap_eligible=False,
     ),
-    CardId.PANIC_BUTTON: CardDef(
-        id=CardId.PANIC_BUTTON,
-        name="Panic Button",
+    CardId.BAIT: CardDef(
+        id=CardId.BAIT,
+        name="Bait",
         family=CardFamily.SPACE,
         cost=1,
-        description="Swap 2 random unpinned friendly pawns safely.",
+        description="Mark 1 friendly non-King piece as bait; if captured next turn, gain +2 Momentum.",
     ),
     CardId.BODYGUARD: CardDef(
         id=CardId.BODYGUARD,
@@ -68,13 +87,15 @@ CARD_DECK: dict[CardId, CardDef] = {
         family=CardFamily.VISION,
         cost=2,
         description="Hide your last move from the opponent's UI for 1 turn.",
+        trap_eligible=False,
     ),
     CardId.X_RAY: CardDef(
         id=CardId.X_RAY,
         name="X-Ray",
         family=CardFamily.VISION,
         cost=1,
-        description="Reveal Stockfish's real evaluation of the opponent's last move.",
+        description="Clear fog/gaslight, reveal Stockfish eval, and peek opponent's trap.",
+        trap_eligible=False,
     ),
     CardId.GASLIGHT_SIGNAL: CardDef(
         id=CardId.GASLIGHT_SIGNAL,
@@ -149,21 +170,28 @@ def deal_starting_hand(rng: random.Random | None = None) -> list[CardId]:
     return chooser.sample(list(CARD_DECK.keys()), k=STARTING_HAND_SIZE)
 
 
+def did_hit_max_momentum(prev_momentum: int, new_momentum: int) -> bool:
+    """Return True when Momentum transitions strictly from <5 to 5."""
+    return prev_momentum < MAX_MOMENTUM and new_momentum >= MAX_MOMENTUM
+
+
 def should_trigger_draft(
-    turn_number: int,
     captured_piece_type: chess.PieceType | None,
-) -> Literal["interval", "major_capture"] | None:
-    """Return draft trigger reason on a Q/R capture or every 4th turn."""
+    *,
+    prev_momentum: int = 0,
+    new_momentum: int = 0,
+) -> Literal["major_capture", "momentum_full"] | None:
+    """Return draft trigger reason on Q/R capture or hitting 5 Momentum (<5 -> 5)."""
     if captured_piece_type in MAJOR_PIECES:
         return "major_capture"
-    if turn_number > 0 and turn_number % DRAFT_INTERVAL_TURNS == 0:
-        return "interval"
+    if did_hit_max_momentum(prev_momentum, new_momentum):
+        return "momentum_full"
     return None
 
 
 def create_draft_offer(
     player: PlayerState,
-    reason: Literal["interval", "major_capture"],
+    reason: Literal["major_capture", "momentum_full"],
     rng: random.Random | None = None,
     offer_id: str | None = None,
 ) -> DraftOffer:
@@ -226,8 +254,8 @@ def place_trap(
         raise ValueError("Trap slot is already occupied.")
     if card_id not in player.hand:
         raise ValueError(f"Card '{card_id}' is not in hand.")
-    if not get_card_def(card_id).can_set_as_trap:
-        raise ValueError(f"Card '{card_id}' cannot be set as a trap.")
+    if not get_card_def(card_id).trap_eligible:
+        raise ValueError(f"Card '{card_id}' cannot be set as a trap (active-only).")
     if player.momentum < TRAP_SET_COST:
         raise ValueError(f"Need {TRAP_SET_COST} Momentum to set a trap.")
 
@@ -237,7 +265,7 @@ def place_trap(
         card_id=card_id,
         owner=player.color,
         armed_on_turn=turn_number,
-        triggers=(TrapTrigger.ON_CAPTURE, TrapTrigger.ON_CROSS_CENTER),
+        triggers=TRAP_TRIGGERS_BY_CARD[card_id],
     )
     return player.model_copy(
         update={
@@ -317,6 +345,15 @@ def is_move_allowed_by_effects(
     if defender_state.shielded_square is not None:
         shield_sq = chess.parse_square(defender_state.shielded_square)
         if move.to_square == shield_sq and board.is_capture(move):
+            # Check & Legality Always Win: bypass shield if capturing it is the
+            # ONLY legal way out of check.
+            if board.is_check():
+                other_escape_exists = any(
+                    not (m.to_square == shield_sq and board.is_capture(m))
+                    for m in board.legal_moves
+                )
+                if not other_escape_exists:
+                    return True, None
             return False, f"Piece on {defender_state.shielded_square} is shielded."
 
     if actor_state.forced_piece_type is not None:
@@ -389,7 +426,7 @@ def _handle_tax_collector(
     from_trap: bool,
     last_move_mover_gain: int = 0,
     last_move_defender_gain: int = 0,
-    last_move_card_altered: bool = False,
+    last_turn_ply_count: int = 1,
     last_taxed_ply: int | None = None,
 ) -> tuple[chess.Board, PlayerState, PlayerState, CardActionResult]:
     if not board.move_stack:
@@ -413,19 +450,15 @@ def _handle_tax_collector(
             from_trap,
         )
 
-    if last_move_card_altered:
-        return _fail(
-            board,
-            actor,
-            opponent,
-            CardId.TAX_COLLECTOR,
-            "Cannot tax a card-altered turn.",
-            from_trap,
-        )
-
+    plies_to_pop = max(1, min(last_turn_ply_count, len(board.move_stack)))
     next_board = board.copy()
-    undone_move = next_board.pop()
-    taxed_move_uci = undone_move.uci()
+    popped_moves: list[chess.Move] = []
+    for _ in range(plies_to_pop):
+        popped_moves.append(next_board.pop())
+    # The first move of the rewound turn is the last move popped.
+    first_undone = popped_moves[-1]
+    taxed_move_uci = first_undone.uci()
+
     if not next_board.is_valid():
         return _fail(
             board,
@@ -444,27 +477,26 @@ def _handle_tax_collector(
         m.uci() for m in next_board.legal_moves if m.uci() != taxed_move_uci
     ]
     if not alternatives:
-        next_opponent = rolled_back_opponent.model_copy(
-            update={"banned_move_uci": None}
-        )
+        # Fizzle safely and refund card + Momentum (no soft-lock).
         return (
-            next_board,
-            rolled_back_actor,
-            next_opponent,
+            board.copy(),
+            actor,
+            opponent,
             CardActionResult(
                 card_id=CardId.TAX_COLLECTOR,
                 actor=actor.color,
-                success=True,
+                success=False,
                 message=(
-                    f"Undid {taxed_move_uci}, but no alternative legal move exists "
-                    "(ban fizzled)."
+                    f"Tax Collector fizzled: {taxed_move_uci} was the only legal move "
+                    "(refunded)."
                 ),
-                fen_after=next_board.fen(),
+                fen_after=board.fen(),
                 effect_data={
                     "taxed_move_uci": taxed_move_uci,
                     "taxed_ply": taxed_ply,
                     "banned_move_uci": None,
                     "fizzled": True,
+                    "refund": True,
                     "alternatives_count": 0,
                 },
                 from_trap=from_trap,
@@ -474,6 +506,7 @@ def _handle_tax_collector(
     next_opponent = rolled_back_opponent.model_copy(
         update={"banned_move_uci": taxed_move_uci}
     )
+    ply_note = " (full Double Tap turn)" if plies_to_pop == 2 else ""
     return (
         next_board,
         rolled_back_actor,
@@ -482,14 +515,16 @@ def _handle_tax_collector(
             card_id=CardId.TAX_COLLECTOR,
             actor=actor.color,
             success=True,
-            message=f"Undid {taxed_move_uci}; opponent must play a different move.",
+            message=f"Undid {taxed_move_uci}{ply_note}; opponent must play a different move.",
             fen_after=next_board.fen(),
             effect_data={
                 "taxed_move_uci": taxed_move_uci,
                 "undone_uci": taxed_move_uci,
                 "taxed_ply": taxed_ply,
+                "plies_popped": plies_to_pop,
                 "banned_move_uci": taxed_move_uci,
                 "fizzled": False,
+                "refund": False,
                 "alternatives_count": len(alternatives),
             },
             from_trap=from_trap,
@@ -526,6 +561,24 @@ def _handle_double_tap(
 
     actor_color = _color_to_chess(actor.color)
     last_move = board.peek()
+    if last_move.promotion is not None:
+        return _fail(
+            board,
+            actor,
+            opponent,
+            CardId.DOUBLE_TAP,
+            "Double Tap cannot follow a pawn promotion.",
+            from_trap,
+        )
+    if board.is_check():
+        return _fail(
+            board,
+            actor,
+            opponent,
+            CardId.DOUBLE_TAP,
+            "Double Tap cannot be used when the first move gave check.",
+            from_trap,
+        )
     moved_piece = board.piece_at(last_move.to_square)
     if (
         moved_piece is None
@@ -628,57 +681,87 @@ def _handle_double_tap(
     )
 
 
-def _handle_panic_button(
+def _handle_bait(
     board: chess.Board,
     actor: PlayerState,
     opponent: PlayerState,
     *,
-    rng: random.Random,
+    target_square: str | None,
     from_trap: bool,
 ) -> tuple[chess.Board, PlayerState, PlayerState, CardActionResult]:
+    if from_trap:
+        next_actor = apply_momentum_gain(actor, 2)
+        return (
+            board.copy(),
+            next_actor,
+            opponent,
+            CardActionResult(
+                card_id=CardId.BAIT,
+                actor=actor.color,
+                success=True,
+                message="Bait trap sprung! Gained +2 Momentum.",
+                fen_after=board.fen(),
+                effect_data={"bait_bonus": 2, "from_trap": True},
+                from_trap=True,
+            ),
+        )
+
+    if target_square is None:
+        return _fail(
+            board,
+            actor,
+            opponent,
+            CardId.BAIT,
+            "Bait requires a target_square.",
+            from_trap,
+        )
+
+    sq = chess.parse_square(target_square)
+    piece = board.piece_at(sq)
     actor_color = _color_to_chess(actor.color)
-    unpinned_pawns = [
-        sq
-        for sq in board.pieces(chess.PAWN, actor_color)
-        if not board.is_pinned(actor_color, sq) and chess.square_rank(sq) not in (0, 7)
-    ]
+    if piece is None or piece.color != actor_color:
+        return _fail(
+            board,
+            actor,
+            opponent,
+            CardId.BAIT,
+            f"No friendly piece on {target_square}.",
+            from_trap,
+        )
+    if piece.piece_type == chess.KING:
+        return _fail(
+            board,
+            actor,
+            opponent,
+            CardId.BAIT,
+            "Bait cannot target the King.",
+            from_trap,
+        )
 
-    pairs = list(itertools.combinations(unpinned_pawns, 2))
-    rng.shuffle(pairs)
+    if target_square == actor.shielded_square:
+        return _fail(
+            board,
+            actor,
+            opponent,
+            CardId.BAIT,
+            f"Square {target_square} already has a Bodyguard shield.",
+            from_trap,
+        )
 
-    for sq_a, sq_b in pairs:
-        candidate = board.copy()
-        pawn_a = candidate.piece_at(sq_a)
-        pawn_b = candidate.piece_at(sq_b)
-        if pawn_a is None or pawn_b is None:
-            continue
-        candidate.set_piece_at(sq_a, pawn_b)
-        candidate.set_piece_at(sq_b, pawn_a)
-        if candidate.is_valid():
-            a_name = chess.square_name(sq_a)
-            b_name = chess.square_name(sq_b)
-            return (
-                candidate,
-                actor,
-                opponent,
-                CardActionResult(
-                    card_id=CardId.PANIC_BUTTON,
-                    actor=actor.color,
-                    success=True,
-                    message=f"Swapped pawns on {a_name} and {b_name}.",
-                    fen_after=candidate.fen(),
-                    effect_data={"swapped": [a_name, b_name]},
-                    from_trap=from_trap,
-                ),
-            )
-
-    return _fail(
-        board,
-        actor,
+    next_actor = actor.model_copy(update={"bait_square": target_square})
+    return (
+        board.copy(),
+        next_actor,
         opponent,
-        CardId.PANIC_BUTTON,
-        "No safe unpinned pawn pair available to swap.",
-        from_trap,
+        CardActionResult(
+            card_id=CardId.BAIT,
+            actor=actor.color,
+            success=True,
+            message=f"Set bait on {piece.symbol()} ({target_square}) — +2 Momentum if captured!",
+            fen_after=board.fen(),
+            effect_data={"bait_square": target_square},
+            from_trap=False,
+        ),
     )
 
 
@@ -690,6 +773,33 @@ def _handle_bodyguard(
     target_square: str | None,
     from_trap: bool,
 ) -> tuple[chess.Board, PlayerState, PlayerState, CardActionResult]:
+    actor_color = _color_to_chess(actor.color)
+
+    if from_trap and target_square is None:
+        # Trap variant shields the defender's highest-value non-King piece.
+        best_sq: int | None = None
+        best_val = -1
+        for sq_idx, p_obj in board.piece_map().items():
+            if p_obj.color != actor_color or p_obj.piece_type == chess.KING:
+                continue
+            sq_name = chess.square_name(sq_idx)
+            if sq_name == actor.bait_square:
+                continue
+            val = PIECE_VALUES.get(p_obj.piece_type, 0)
+            if val > best_val:
+                best_val = val
+                best_sq = sq_idx
+        if best_sq is None:
+            return _fail(
+                board,
+                actor,
+                opponent,
+                CardId.BODYGUARD,
+                "No eligible piece to shield.",
+                from_trap,
+            )
+        target_square = chess.square_name(best_sq)
+
     if target_square is None:
         return _fail(
             board,
@@ -702,7 +812,6 @@ def _handle_bodyguard(
 
     sq = chess.parse_square(target_square)
     piece = board.piece_at(sq)
-    actor_color = _color_to_chess(actor.color)
     if piece is None or piece.color != actor_color:
         return _fail(
             board,
@@ -719,6 +828,15 @@ def _handle_bodyguard(
             opponent,
             CardId.BODYGUARD,
             "Bodyguard cannot shield the King.",
+            from_trap,
+        )
+    if target_square == actor.bait_square:
+        return _fail(
+            board,
+            actor,
+            opponent,
+            CardId.BODYGUARD,
+            f"Square {target_square} already has Bait active.",
             from_trap,
         )
 
@@ -771,21 +889,37 @@ def _handle_x_ray(
     last_move_eval: float | None,
     from_trap: bool,
 ) -> tuple[chess.Board, PlayerState, PlayerState, CardActionResult]:
+    # Hard counter: clear Smoke Bomb fog, reveal Stockfish eval, and reveal opponent's trap.
+    next_actor = actor.model_copy(update={"smoke_hidden_last_move": False})
+    revealed_trap = (
+        opponent.active_trap.card_id.value if opponent.active_trap is not None else None
+    )
+    eval_msg = (
+        f"Stockfish eval: {last_move_eval:+.2f}"
+        if last_move_eval is not None
+        else "Stockfish eval pending"
+    )
+    trap_msg = (
+        f" | Trap revealed: {revealed_trap.replace('_', ' ').title()}"
+        if revealed_trap
+        else " | No trap armed"
+    )
     return (
         board.copy(),
-        actor,
+        next_actor,
         opponent,
         CardActionResult(
             card_id=CardId.X_RAY,
             actor=actor.color,
             success=True,
-            message=(
-                f"Stockfish eval revealed: {last_move_eval:+.2f}."
-                if last_move_eval is not None
-                else "Stockfish eval pending."
-            ),
+            message=f"X-Ray cleared fog & gaslight! {eval_msg}{trap_msg}.",
             fen_after=board.fen(),
-            effect_data={"revealed_eval": last_move_eval},
+            effect_data={
+                "revealed_eval": last_move_eval,
+                "revealed_trap": revealed_trap,
+                "cleared_smoke": actor.smoke_hidden_last_move,
+                "cleared_gaslight": True,
+            },
             from_trap=from_trap,
         ),
     )
@@ -828,10 +962,28 @@ def _handle_loaded_dice(
 ) -> tuple[chess.Board, PlayerState, PlayerState, CardActionResult]:
     opp_board = board.copy()
     opp_board.turn = _color_to_chess(opponent.color)
+    legal_moves = list(opp_board.legal_moves)
+    if len(legal_moves) <= 1 or opp_board.is_check():
+        # Avoid soft-locking when opponent has only 1 legal move or forced check evasion.
+        return (
+            board.copy(),
+            actor,
+            opponent,
+            CardActionResult(
+                card_id=CardId.LOADED_DICE,
+                actor=actor.color,
+                success=False,
+                message="Loaded Dice fizzled (forced check evasion or single legal move).",
+                fen_after=board.fen(),
+                effect_data={"fizzled": True, "refund": True},
+                from_trap=from_trap,
+            ),
+        )
+
     available_types = sorted(
         {
             piece.piece_type
-            for move in opp_board.legal_moves
+            for move in legal_moves
             if (piece := opp_board.piece_at(move.from_square)) is not None
         }
     )
@@ -880,7 +1032,7 @@ def execute_card_effect(
     rng: random.Random | None = None,
     last_move_mover_gain: int = 0,
     last_move_defender_gain: int = 0,
-    last_move_card_altered: bool = False,
+    last_turn_ply_count: int = 1,
     last_taxed_ply: int | None = None,
 ) -> tuple[chess.Board, PlayerState, PlayerState, CardActionResult]:
     """Execute a card effect safely. Never leaves an illegal chess.Board."""
@@ -894,7 +1046,7 @@ def execute_card_effect(
             from_trap=from_trap,
             last_move_mover_gain=last_move_mover_gain,
             last_move_defender_gain=last_move_defender_gain,
-            last_move_card_altered=last_move_card_altered,
+            last_turn_ply_count=last_turn_ply_count,
             last_taxed_ply=last_taxed_ply,
         )
     if card_id == CardId.DOUBLE_TAP:
@@ -905,9 +1057,13 @@ def execute_card_effect(
             second_move_uci=second_move_uci,
             from_trap=from_trap,
         )
-    if card_id == CardId.PANIC_BUTTON:
-        return _handle_panic_button(
-            board, actor, opponent, rng=chooser, from_trap=from_trap
+    if card_id == CardId.BAIT:
+        return _handle_bait(
+            board,
+            actor,
+            opponent,
+            target_square=target_square,
+            from_trap=from_trap,
         )
     if card_id == CardId.BODYGUARD:
         return _handle_bodyguard(
@@ -944,7 +1100,7 @@ def play_card(
     rng: random.Random | None = None,
     last_move_mover_gain: int = 0,
     last_move_defender_gain: int = 0,
-    last_move_card_altered: bool = False,
+    last_turn_ply_count: int = 1,
     last_taxed_ply: int | None = None,
 ) -> tuple[chess.Board, PlayerState, PlayerState, CardActionResult]:
     """Validate ownership/Momentum, execute a card, and commit cost only on success."""
@@ -980,7 +1136,7 @@ def play_card(
         rng=rng,
         last_move_mover_gain=last_move_mover_gain,
         last_move_defender_gain=last_move_defender_gain,
-        last_move_card_altered=last_move_card_altered,
+        last_turn_ply_count=last_turn_ply_count,
         last_taxed_ply=last_taxed_ply,
     )
     if not result.success:

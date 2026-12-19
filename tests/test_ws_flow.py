@@ -123,6 +123,142 @@ def test_ws_tax_collector_wrong_turn_rejected() -> None:
         assert room.players["black"].momentum == 4
 
 
+def test_ws_out_of_turn_play_and_trap_rejected() -> None:
+    from app.main import manager
+    from app.models import CardId
+
+    room_id = "out-of-turn-cards-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=b1&role=player&color=black"
+        ) as ws_black,
+    ):
+        _ = ws_white.receive_json()
+        _ = ws_white.receive_json()
+        _ = ws_black.receive_json()
+
+        room = manager.get_room(room_id)
+        assert room is not None
+        room.players["black"] = room.players["black"].model_copy(
+            update={"hand": [CardId.GASLIGHT_SIGNAL], "momentum": 4}
+        )
+
+        # Still White's turn: both PLAY_CARD and SET_TRAP by Black must be rejected.
+        ws_black.send_json({"type": "PLAY_CARD", "card_id": "gaslight_signal"})
+        err_play = ws_black.receive_json()
+        assert err_play["type"] == "error"
+        assert "turn" in err_play["payload"]["message"].lower()
+
+        ws_black.send_json({"type": "SET_TRAP", "card_id": "gaslight_signal"})
+        err_trap = ws_black.receive_json()
+        assert err_trap["type"] == "error"
+        assert "turn" in err_trap["payload"]["message"].lower()
+
+        assert CardId.GASLIGHT_SIGNAL in room.players["black"].hand
+        assert room.players["black"].momentum == 4
+        assert room.players["black"].active_trap is None
+
+
+def test_ws_bait_capture_rewards_momentum_and_expires() -> None:
+    from app.main import manager
+    from app.models import CardId
+
+    room_id = "bait-capture-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=b1&role=player&color=black"
+        ) as ws_black,
+    ):
+        _ = ws_white.receive_json()
+        _ = ws_white.receive_json()
+        _ = ws_black.receive_json()
+
+        room = manager.get_room(room_id)
+        assert room is not None
+        room.board.push_uci("e2e4")
+        room.board.push_uci("d7d5")
+        room.turn_number = 2
+        room.players["white"] = room.players["white"].model_copy(
+            update={"hand": [CardId.BAIT], "momentum": 2}
+        )
+
+        # White plays Bait on e4 pawn (2 -> 1 Momentum).
+        ws_white.send_json(
+            {"type": "PLAY_CARD", "card_id": "bait", "target_square": "e4"}
+        )
+        ws_white.receive_json()  # game_state
+        ws_white.receive_json()  # card_result
+        ws_black.receive_json()  # game_state
+        ws_black.receive_json()  # card_result
+        assert room.players["white"].bait_square == "e4"
+        assert room.players["white"].momentum == 1
+
+        # Black does NOT see White's bait_square in state projection.
+        black_view = room.state_view_for("b1")
+        assert "bait_square" not in black_view["players"]["white"]
+
+        # White plays a filler move so it's Black's turn.
+        ws_white.send_json({"type": "MOVE", "uci": "g1f3"})
+        # Black captures the baited pawn on e4 (d5xe4).
+        # White: 1 (before) + 1 (g1f3) + 1 (Comeback Spark) + 2 (bait bonus) = 5 (clamped).
+        ws_black.send_json({"type": "MOVE", "uci": "d5e4"})
+
+        # Drain messages until we see bait_triggered (bounded loop).
+        saw_bait = False
+        for _ in range(12):
+            msg = ws_white.receive_json()
+            if msg["type"] == "bait_triggered":
+                saw_bait = True
+                assert msg["payload"]["bonus"] == 2
+                assert msg["payload"]["owner"] == "white"
+                break
+        assert saw_bait is True
+        assert room.players["white"].bait_square is None
+        assert room.players["white"].momentum == 5
+
+
+def test_ws_one_card_per_turn_enforced() -> None:
+    from app.main import manager
+    from app.models import CardId
+
+    room_id = "one-card-turn-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+    ):
+        _ = ws_white.receive_json()
+        room = manager.get_room(room_id)
+        assert room is not None
+        room.players["white"] = room.players["white"].model_copy(
+            update={"hand": [CardId.X_RAY, CardId.GASLIGHT_SIGNAL], "momentum": 5}
+        )
+
+        # First card succeeds.
+        ws_white.send_json({"type": "PLAY_CARD", "card_id": "x_ray"})
+        for _ in range(5):
+            msg = ws_white.receive_json()
+            if msg["type"] == "card_result":
+                break
+        assert room.card_played_this_turn is True
+
+        # Second card on the same turn must be rejected.
+        ws_white.send_json({"type": "PLAY_CARD", "card_id": "gaslight_signal"})
+        err = ws_white.receive_json()
+        assert err["type"] == "error"
+        assert "1 card per turn" in err["payload"]["message"].lower()
+        assert CardId.GASLIGHT_SIGNAL in room.players["white"].hand
+
+
 @pytest.mark.skipif(
     importlib.util.find_spec("PIL") is None,
     reason="Pillow is not installed in this virtualenv",

@@ -47,6 +47,7 @@ HIGH_PRIORITY_EVENTS: frozenset[EventType] = frozenset(
     {
         EventType.GAME_OVER,
         EventType.TRAP_FLIP,
+        EventType.BAIT_TRIGGERED,
         EventType.CARD_COMBO,
         EventType.BRILLIANT_SACRIFICE,
         EventType.FORK,
@@ -324,6 +325,38 @@ FALLBACK_BANK: dict[tuple[PersonaId, str], list[tuple[str, CommentaryEmotion, st
             "airhorn",
         ),
     ],
+    (PersonaId.ESPORTS_CASTER, "bait_triggered"): [
+        (
+            "HOOK, LINE, AND SINKER! They bit on the bait for +2 Momentum!",
+            CommentaryEmotion.HYPE,
+            "airhorn",
+        ),
+        (
+            "OH! TOOK THE BAIT! That capture just funded a whole comeback!",
+            CommentaryEmotion.HYPE,
+            "ding",
+        ),
+        (
+            "BAITED CLEAN! Free +2 Momentum straight to the bank!",
+            CommentaryEmotion.SMUG,
+            "sparkle",
+        ),
+        (
+            "GREEDY, GREEDY! Walking into {san} just paid the bait bounty!",
+            CommentaryEmotion.ROAST,
+            "vine_boom",
+        ),
+        (
+            "WHAT A SETUP! {san} captured the decoy and triggered the payday!",
+            CommentaryEmotion.HYPE,
+            "crowd_cheer",
+        ),
+        (
+            "TRAP CASHED IN! That bait just turned a loss into rocket fuel!",
+            CommentaryEmotion.HYPE,
+            "combo",
+        ),
+    ],
     (PersonaId.ESPORTS_CASTER, "self_roast"): [
         (
             "I'd calculate that line, but my two brain cells are on cooldown.",
@@ -569,6 +602,38 @@ FALLBACK_BANK: dict[tuple[PersonaId, str], list[tuple[str, CommentaryEmotion, st
         ),
         (
             "Who wired the sirens to a bluff card? Honestly.",
+            CommentaryEmotion.SMUG,
+            "sigh",
+        ),
+    ],
+    (PersonaId.DISAPPOINTED_DAD, "bait_triggered"): [
+        (
+            "You touched the shiny piece, didn't you? That's +2 Momentum to them.",
+            CommentaryEmotion.SMUG,
+            "sigh",
+        ),
+        (
+            "Look, I left that bait out as a test. Nobody passed.",
+            CommentaryEmotion.ROAST,
+            "chuckle",
+        ),
+        (
+            "Free candy on {san}, and now you're paying +2 Momentum for it.",
+            CommentaryEmotion.SMUG,
+            "thud",
+        ),
+        (
+            "Well, somebody bit right into the decoy. Classic.",
+            CommentaryEmotion.ROAST,
+            "cricket",
+        ),
+        (
+            "Nice payout on the bait — finally a smart investment.",
+            CommentaryEmotion.HYPE,
+            "nod",
+        ),
+        (
+            "Never take a freebie on {san} without checking the price tag.",
             CommentaryEmotion.SMUG,
             "sigh",
         ),
@@ -830,6 +895,38 @@ FALLBACK_BANK: dict[tuple[PersonaId, str], list[tuple[str, CommentaryEmotion, st
             "chuckle",
         ),
     ],
+    (PersonaId.GASLIGHT_COACH, "bait_triggered"): [
+        (
+            "Genius bait! They captured it purely for the cinematic payout.",
+            CommentaryEmotion.SMUG,
+            "sparkle",
+        ),
+        (
+            "Oh no, you captured the decoy — +2 Momentum to the mastermind!",
+            CommentaryEmotion.HYPE,
+            "vine_boom",
+        ),
+        (
+            "Totally calculated generosity. Thank you for funding their next card!",
+            CommentaryEmotion.ROAST,
+            "chuckle",
+        ),
+        (
+            "Wait, was that a sacrifice or a paid trap? Yes.",
+            CommentaryEmotion.SMUG,
+            "ding",
+        ),
+        (
+            "Peak psychological warfare — {san} just paid the bait tax.",
+            CommentaryEmotion.HYPE,
+            "sparkle",
+        ),
+        (
+            "Never trust a hanging piece in Gilded Gambit, darling.",
+            CommentaryEmotion.SMUG,
+            "record_scratch",
+        ),
+    ],
     (PersonaId.GASLIGHT_COACH, "self_roast"): [
         (
             "As the official coach, I have zero clue why {san} works either.",
@@ -897,6 +994,8 @@ def _bucket_for_event(event_type: EventType, *, fake_blunder: bool) -> str:
         return "card_play"
     if event_type == EventType.TRAP_FLIP:
         return "trap_flip"
+    if event_type == EventType.BAIT_TRIGGERED:
+        return "bait_triggered"
     if event_type == EventType.REF_SELF_ROAST:
         return "self_roast"
     return "good_tactic"
@@ -930,6 +1029,7 @@ def classify_event_type(event: MoveEvent) -> EventType:
         EventType.BRILLIANT_SACRIFICE,
         EventType.FORK,
         EventType.REF_SELF_ROAST,
+        EventType.BAIT_TRIGGERED,
     ):
         return event.event_type
     if event.eval_drop >= BLUNDER_EVAL_DROP_THRESHOLD:

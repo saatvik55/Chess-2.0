@@ -79,6 +79,8 @@ class GameRoom:
     last_move_mover_gain: int = 0
     last_move_defender_gain: int = 0
     last_move_card_altered: bool = False
+    last_turn_ply_count: int = 1
+    card_played_this_turn: bool = False
     connections: dict[str, WebSocket] = field(default_factory=dict)
     spectator_ids: set[str] = field(default_factory=set)
     sfx_last_sent: dict[str, float] = field(default_factory=dict)
@@ -147,6 +149,8 @@ class GameRoom:
             "turn_number": self.turn_number,
             "move_count": len(self.board.move_stack),
             "last_move_card_altered": self.last_move_card_altered,
+            "last_turn_ply_count": self.last_turn_ply_count,
+            "card_played_this_turn": self.card_played_this_turn,
             "last_taxed_ply": self.last_taxed_ply,
             "is_check": self.board.is_check(),
             "is_game_over": self.board.is_game_over(),
@@ -368,6 +372,9 @@ class GameManager:
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
 
+    def _has_pending_draft(self, room: GameRoom, color: ColorSide) -> bool:
+        return any(d.player_color == color for d in room.pending_drafts.values())
+
     def _require_player(self, room: GameRoom, player_id: str) -> ColorSide:
         color = room.player_id_to_color.get(player_id)
         if color is None:
@@ -401,6 +408,13 @@ class GameManager:
                 room.board, move, actor_state, opponent_state
             )
             if not allowed:
+                if actor_state.smoke_hidden_last_move and room.last_move_uci:
+                    fog_to = chess.parse_square(room.last_move_uci[2:4])
+                    if move.to_square == fog_to or move.from_square == fog_to:
+                        room.players[actor_color.value] = actor_state.model_copy(
+                            update={"smoke_hidden_last_move": False}
+                        )
+                        await self.broadcast_state(room)
                 raise ValueError(reason or "Move blocked by active card effect.")
 
             # 2. Validate legality & evaluate via python-chess + Stockfish.
@@ -430,15 +444,50 @@ class GameManager:
                 is_check=event.is_check,
                 lost_piece=event.captured_piece is not None,
             )
+            prev_actor_momentum = actor_state.momentum
+            prev_opp_momentum = opponent_state.momentum
+
             actor_state = clear_turn_effects(actor_state)
+            # Bodyguard check break: if a shielded piece gives check, break its shield.
+            if (
+                event.is_check
+                and actor_state.shielded_square is not None
+                and move.from_square == chess.parse_square(actor_state.shielded_square)
+            ):
+                actor_state = actor_state.model_copy(update={"shielded_square": None})
+
             # Clear opponent's 1-turn bodyguard shield now that this move has passed it.
             opponent_state = opponent_state.model_copy(update={"shielded_square": None})
             actor_state = apply_momentum_gain(actor_state, mover_gain)
             opponent_state = apply_momentum_gain(opponent_state, defender_gain)
 
+            # Check if the mover just captured the defender's baited piece (+2 Momentum).
+            bait_triggered_payload: dict[str, Any] | None = None
+            if opponent_state.bait_square is not None:
+                baited_sq = opponent_state.bait_square
+                if (
+                    event.captured_piece is not None
+                    and move.to_square == chess.parse_square(baited_sq)
+                ):
+                    opponent_state = apply_momentum_gain(opponent_state, 2)
+                    event = event.model_copy(
+                        update={"event_type": EventType.BAIT_TRIGGERED}
+                    )
+                    bait_triggered_payload = {
+                        "owner": opponent_color.value,
+                        "square": baited_sq,
+                        "bonus": 2,
+                        "from_trap": False,
+                        "message": f"Took the bait on {baited_sq}! Defender gains +2 Momentum!",
+                    }
+                # Clear after 1 opponent turn (expires whether captured or not).
+                opponent_state = opponent_state.model_copy(update={"bait_square": None})
+
             room.last_move_mover_gain = mover_gain
             room.last_move_defender_gain = defender_gain
             room.last_move_card_altered = False
+            room.last_turn_ply_count = 1
+            room.card_played_this_turn = False
 
             # 5. Check & trigger opponent's face-down trap automatically.
             trap_result_payload: dict[str, Any] | None = None
@@ -465,7 +514,7 @@ class GameManager:
                     from_trap=True,
                     last_move_mover_gain=room.last_move_mover_gain,
                     last_move_defender_gain=room.last_move_defender_gain,
-                    last_move_card_altered=room.last_move_card_altered,
+                    last_turn_ply_count=room.last_turn_ply_count,
                     last_taxed_ply=room.last_taxed_ply,
                 )
                 room.board = trap_board
@@ -480,11 +529,25 @@ class GameManager:
                         room.last_taxed_ply = trap_result.effect_data.get("taxed_ply")
                         room.last_move_mover_gain = 0
                         room.last_move_defender_gain = 0
+                        room.last_turn_ply_count = 1
                         room.last_move_uci = (
                             room.board.peek().uci() if room.board.move_stack else None
                         )
                         room.turn_number = max(0, room.turn_number - 1)
                         tax_applied_payload = trap_result.model_dump(mode="json")
+                elif (
+                    triggered_trap.card_id == CardId.LOADED_DICE
+                    and not trap_result.success
+                ):
+                    trap_fizzled_payload = trap_result.model_dump(mode="json")
+                elif triggered_trap.card_id == CardId.BAIT and trap_result.success:
+                    bait_triggered_payload = {
+                        "owner": opponent_color.value,
+                        "square": None,
+                        "bonus": 2,
+                        "from_trap": True,
+                        "message": trap_result.message,
+                    }
                 if trap_result.success:
                     room.traps_triggered += 1
                     event = event.model_copy(
@@ -498,13 +561,34 @@ class GameManager:
             room.players[actor_color.value] = actor_state
             room.players[opponent_color.value] = opponent_state
 
-            # 6. Draft trigger (every 4th turn or on Q/R capture).
-            draft_reason = should_trigger_draft(room.turn_number, captured_type)
+            # 6. Draft trigger (ONLY on Q/R capture or Momentum transitioning <5 -> 5; max 1 pending).
             draft_offers: list[tuple[str, DraftOffer]] = []
-            if draft_reason is not None and not room.board.is_game_over():
-                offer = create_draft_offer(actor_state, reason=draft_reason)
-                room.pending_drafts[offer.offer_id] = offer
-                draft_offers.append((actor_state.player_id, offer))
+            if not room.board.is_game_over():
+                actor_draft_reason = should_trigger_draft(
+                    captured_type,
+                    prev_momentum=prev_actor_momentum,
+                    new_momentum=actor_state.momentum,
+                )
+                if actor_draft_reason is not None and not self._has_pending_draft(
+                    room, actor_color
+                ):
+                    offer = create_draft_offer(actor_state, reason=actor_draft_reason)
+                    room.pending_drafts[offer.offer_id] = offer
+                    draft_offers.append((actor_state.player_id, offer))
+
+                defender_draft_reason = should_trigger_draft(
+                    None,
+                    prev_momentum=prev_opp_momentum,
+                    new_momentum=opponent_state.momentum,
+                )
+                if defender_draft_reason is not None and not self._has_pending_draft(
+                    room, opponent_color
+                ):
+                    offer = create_draft_offer(
+                        opponent_state, reason=defender_draft_reason
+                    )
+                    room.pending_drafts[offer.offer_id] = offer
+                    draft_offers.append((opponent_state.player_id, offer))
 
             # Broadcast immediately so UI updates never stall.
             await self.broadcast_state(room)
@@ -533,6 +617,15 @@ class GameManager:
                         type=WSMessageType.TRAP_FIZZLED,
                         room_id=room.room_id,
                         payload=trap_fizzled_payload,
+                    ),
+                )
+            if bait_triggered_payload is not None:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.BAIT_TRIGGERED,
+                        room_id=room.room_id,
+                        payload=bait_triggered_payload,
                     ),
                 )
             for target_player_id, offer in draft_offers:
@@ -590,8 +683,10 @@ class GameManager:
             actor_state = room.players[actor_color.value]
             opponent_state = room.players[opponent_color.value]
 
-            if card_id == CardId.TAX_COLLECTOR and room.color_to_move() != actor_color:
-                raise ValueError("Tax Collector can only be played on your turn.")
+            if room.color_to_move() != actor_color:
+                raise ValueError("Cards can only be played on your turn.")
+            if room.card_played_this_turn:
+                raise ValueError("You can only play or set 1 card per turn.")
 
             eval_for_xray = (
                 last_move_eval if last_move_eval is not None else room.last_move_eval
@@ -606,16 +701,27 @@ class GameManager:
                 last_move_eval=eval_for_xray,
                 last_move_mover_gain=room.last_move_mover_gain,
                 last_move_defender_gain=room.last_move_defender_gain,
-                last_move_card_altered=room.last_move_card_altered,
+                last_turn_ply_count=room.last_turn_ply_count,
                 last_taxed_ply=room.last_taxed_ply,
             )
             if not result.success:
+                if result.effect_data.get("fizzled"):
+                    await self.broadcast(
+                        room,
+                        WSServerMessage(
+                            type=WSMessageType.CARD_FIZZLED,
+                            room_id=room.room_id,
+                            payload=result.model_dump(mode="json"),
+                        ),
+                    )
+                    return
                 raise ValueError(result.message)
 
             room.board = next_board
             room.cards_played.append(card_id)
-            if card_id in (CardId.DOUBLE_TAP, CardId.PANIC_BUTTON):
+            if card_id == CardId.DOUBLE_TAP:
                 room.last_move_card_altered = True
+                room.last_turn_ply_count = 2
             if card_id == CardId.TAX_COLLECTOR:
                 room.last_move_uci = (
                     room.board.peek().uci() if room.board.move_stack else None
@@ -624,9 +730,13 @@ class GameManager:
                 room.last_move_mover_gain = 0
                 room.last_move_defender_gain = 0
                 room.last_move_card_altered = False
+                room.last_turn_ply_count = 1
+                room.card_played_this_turn = False
                 room.turn_number = max(0, room.turn_number - 1)
-            elif card_id == CardId.DOUBLE_TAP and second_move_uci is not None:
-                room.last_move_uci = second_move_uci
+            else:
+                room.card_played_this_turn = True
+                if card_id == CardId.DOUBLE_TAP and second_move_uci is not None:
+                    room.last_move_uci = second_move_uci
             room.players[actor_color.value] = next_actor
             room.players[opponent_color.value] = next_opponent
 
@@ -692,6 +802,10 @@ class GameManager:
         room = self.get_or_create_room(room_id)
         async with room.lock:
             actor_color = self._require_player(room, player_id)
+            if room.color_to_move() != actor_color:
+                raise ValueError("Traps can only be set on your turn.")
+            if room.card_played_this_turn:
+                raise ValueError("You can only play or set 1 card per turn.")
             actor_state = room.players[actor_color.value]
             updated = place_trap(
                 actor_state,
@@ -699,6 +813,7 @@ class GameManager:
                 turn_number=max(1, room.turn_number),
             )
             room.players[actor_color.value] = updated
+            room.card_played_this_turn = True
             await self.broadcast_state(room)
 
     async def handle_pick_draft(
@@ -800,6 +915,8 @@ class GameManager:
             room.last_move_mover_gain = 0
             room.last_move_defender_gain = 0
             room.last_move_card_altered = False
+            room.last_turn_ply_count = 1
+            room.card_played_this_turn = False
             self._commentator.reset_room(room.room_id)
 
             for side_key, old_state in room.players.items():

@@ -29,7 +29,7 @@ class CardId(StrEnum):
 
     TAX_COLLECTOR = "tax_collector"
     DOUBLE_TAP = "double_tap"
-    PANIC_BUTTON = "panic_button"
+    BAIT = "bait"
     BODYGUARD = "bodyguard"
     SMOKE_BOMB = "smoke_bomb"
     X_RAY = "x_ray"
@@ -74,6 +74,7 @@ class EventType(StrEnum):
     CARD_COMBO = "card_combo"
     TRAP_SET = "trap_set"
     TRAP_FLIP = "trap_flip"
+    BAIT_TRIGGERED = "bait_triggered"
     COMEBACK = "comeback"
     REF_SELF_ROAST = "ref_self_roast"
     GAME_OVER = "game_over"
@@ -107,6 +108,7 @@ class WSMessageType(StrEnum):
     TAX_APPLIED = "tax_applied"
     TRAP_EVENT = "trap_event"
     TRAP_FIZZLED = "trap_fizzled"
+    BAIT_TRIGGERED = "bait_triggered"
     DRAFT_OFFER = "draft_offer"
     COMMENTARY = "commentary"
     BLUNDER_FLASH = "blunder_flash"
@@ -126,7 +128,7 @@ class CardDef(BaseModel):
     family: CardFamily
     cost: int = Field(ge=1, le=3)
     description: str = Field(min_length=1, max_length=200)
-    can_set_as_trap: bool = True
+    trap_eligible: bool = True
 
 
 class ActiveTrap(BaseModel):
@@ -163,6 +165,7 @@ class PlayerState(BaseModel):
     momentum: int = Field(default=0, ge=0, le=5)
     active_trap: ActiveTrap | None = None
     shielded_square: str | None = Field(default=None, pattern=r"^[a-h][1-8]$")
+    bait_square: str | None = Field(default=None, pattern=r"^[a-h][1-8]$")
     forced_piece_type: int | None = Field(default=None, ge=1, le=6)
     banned_move_uci: str | None = Field(
         default=None, pattern=r"^[a-h][1-8][a-h][1-8][qrbn]?$"
@@ -184,7 +187,7 @@ class DraftOffer(BaseModel):
     player_color: ColorSide
     options: list[CardId] = Field(min_length=2, max_length=2)
     requires_discard: bool = False
-    reason: Literal["interval", "major_capture"]
+    reason: Literal["major_capture", "momentum_full"]
 
 
 class MoveEvent(BaseModel):
