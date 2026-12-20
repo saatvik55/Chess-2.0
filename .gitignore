@@ -25,3 +25,7 @@ __pycache__/
 # Runtime temp files
 *.mp3
 *.png
+
+# Frontend dependencies & build output
+node_modules/
+frontend/dist/

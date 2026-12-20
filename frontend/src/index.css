@@ -1,0 +1,75 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100vh;
+    background-color: #0a0c10;
+    font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  }
+}
+
+.bg-gilded-stage {
+  background:
+    radial-gradient(ellipse 56% 52% at 50% 42%, rgba(229, 192, 123, 0.12) 0%, transparent 66%),
+    radial-gradient(circle at 12% 16%, rgba(34, 211, 238, 0.06) 0%, transparent 40%),
+    radial-gradient(circle at 88% 82%, rgba(167, 139, 250, 0.08) 0%, transparent 44%),
+    linear-gradient(rgba(229, 192, 123, 0.024) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(229, 192, 123, 0.024) 1px, transparent 1px);
+  background-size: auto, auto, auto, 44px 44px, 44px 44px;
+}
+
+.panel-hairline {
+  background: rgba(19, 23, 32, 0.9);
+  border: 1px solid rgba(229, 192, 123, 0.18);
+  backdrop-filter: blur(14px);
+}
+
+.panel-hairline-active {
+  border-color: rgba(247, 213, 110, 0.72);
+  box-shadow: 0 0 26px rgba(229, 192, 123, 0.22), inset 0 0 18px rgba(229, 192, 123, 0.05);
+}
+
+.card-sheen {
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(247, 213, 110, 0.18) 48%,
+    rgba(255, 255, 255, 0.12) 52%,
+    transparent 76%
+  );
+  transform: translateX(-120%);
+  transition: transform 0.65s ease;
+}
+
+.group:hover .card-sheen {
+  transform: translateX(120%);
+}
+
+@keyframes fogDrift {
+  0%, 100% { opacity: 0.74; }
+  50% { opacity: 0.95; }
+}
+
+.fog-overlay {
+  background:
+    radial-gradient(circle at 24% 34%, rgba(167, 139, 250, 0.36), transparent 54%),
+    radial-gradient(circle at 76% 68%, rgba(124, 58, 237, 0.32), transparent 56%),
+    rgba(20, 13, 34, 0.34);
+  animation: fogDrift 3.2s ease-in-out infinite;
+}
+
+@keyframes evalGlitch {
+  0% { filter: hue-rotate(0deg); }
+  25% { transform: translateX(-3px); }
+  50% { transform: translateX(3px); filter: contrast(1.9); }
+  75% { transform: translateX(-2px); }
+  100% { transform: translateX(0); filter: none; }
+}
+
+.eval-glitch {
+  animation: evalGlitch 0.55s steps(4);
+}

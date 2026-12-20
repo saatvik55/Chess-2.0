@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/constants.ts","./src/main.tsx","./src/types.ts","./src/components/broadcastdesk.tsx","./src/components/cardhand.tsx","./src/components/cardicon.tsx","./src/components/chessboard.tsx","./src/components/modals.tsx","./src/hooks/usegamesocket.ts"],"version":"5.9.3"}

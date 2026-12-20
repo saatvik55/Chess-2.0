@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 
 import chess
 import chess.engine
@@ -70,8 +71,11 @@ class ChessEngine:
         time_limit: float = DEFAULT_SEARCH_TIME,
         max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
     ) -> None:
-        self._stockfish_path = stockfish_path or os.getenv(
-            "STOCKFISH_PATH", DEFAULT_STOCKFISH_PATH
+        self._stockfish_path = (
+            stockfish_path
+            or os.getenv("STOCKFISH_PATH")
+            or shutil.which("stockfish")
+            or "/usr/games/stockfish"
         )
         self._depth = depth
         self._time_limit = time_limit

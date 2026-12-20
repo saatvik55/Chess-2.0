@@ -133,14 +133,24 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 app = FastAPI(title="Chess 2.0: Gilded Gambit", lifespan=lifespan)
+if (FRONTEND_DIST_DIR / "assets").is_dir():
+    app.mount(
+        "/assets",
+        StaticFiles(directory=FRONTEND_DIST_DIR / "assets"),
+        name="frontend-assets",
+    )
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")
 async def index() -> FileResponse:
-    """Serve the zero-build-step frontend."""
+    """Serve the built React frontend (fallback to static/index.html)."""
+    dist_index = FRONTEND_DIST_DIR / "index.html"
+    if dist_index.is_file():
+        return FileResponse(dist_index)
     return FileResponse(STATIC_DIR / "index.html")
 
 
