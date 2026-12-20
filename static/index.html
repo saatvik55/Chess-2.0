@@ -65,6 +65,65 @@
       </div>
     </header>
 
+    <!-- Spectator Symmetric Matchup Banner (shown only in Spectator mode) -->
+    <section id="spectator-banner" class="spectator-banner hidden" aria-label="Matchup Overview">
+      <div id="spec-white-card" class="spec-player-card spec-white">
+        <div class="spec-card-head">
+          <div class="avatar self-avatar">♔</div>
+          <div class="spec-title-group">
+            <div class="spec-name-row">
+              <strong class="display-title">WHITE</strong>
+              <span id="spec-white-turn" class="chip chip-gold hidden">TO MOVE</span>
+            </div>
+            <span id="spec-white-id" class="spec-id mono">Waiting…</span>
+          </div>
+        </div>
+        <div class="spec-stats-row">
+          <div class="spec-stat">
+            <span class="mono-label">⚡ <strong id="spec-white-mom">0</strong>/5</span>
+            <div class="pips" id="spec-white-pips"></div>
+          </div>
+          <span id="spec-white-hand" class="chip mono">🃏 0/3</span>
+          <span id="spec-white-trap" class="chip">🂠 No Trap</span>
+        </div>
+        <div class="spec-chips">
+          <span id="spec-white-shield" class="chip chip-shield hidden"></span>
+          <span id="spec-white-forced" class="chip chip-warn hidden"></span>
+        </div>
+      </div>
+
+      <div class="spec-vs-center">
+        <span class="spec-live-pill">● LIVE</span>
+        <div class="spec-vs display-title">VS</div>
+        <span id="spec-turn-meta" class="mono spec-meta">MOVE 0</span>
+      </div>
+
+      <div id="spec-black-card" class="spec-player-card spec-black">
+        <div class="spec-card-head right">
+          <div class="spec-title-group right">
+            <div class="spec-name-row right">
+              <span id="spec-black-turn" class="chip chip-gold hidden">TO MOVE</span>
+              <strong class="display-title">BLACK</strong>
+            </div>
+            <span id="spec-black-id" class="spec-id mono">Waiting…</span>
+          </div>
+          <div class="avatar opp-avatar">♚</div>
+        </div>
+        <div class="spec-stats-row right">
+          <span id="spec-black-trap" class="chip">🂠 No Trap</span>
+          <span id="spec-black-hand" class="chip mono">🃏 0/3</span>
+          <div class="spec-stat right">
+            <span class="mono-label">⚡ <strong id="spec-black-mom">0</strong>/5</span>
+            <div class="pips" id="spec-black-pips"></div>
+          </div>
+        </div>
+        <div class="spec-chips right">
+          <span id="spec-black-shield" class="chip chip-shield hidden"></span>
+          <span id="spec-black-forced" class="chip chip-warn hidden"></span>
+        </div>
+      </div>
+    </section>
+
     <!-- 3-Column Esports Arena -->
     <main id="arena" class="arena">
       <!-- LEFT RAIL: Opponent HUD + Live Eval Bar + Captured Pieces -->
@@ -95,16 +154,16 @@
           </div>
         </section>
 
-        <section class="glass-panel eval-panel">
+        <section id="eval-panel" class="glass-panel eval-panel xray-panel hidden">
           <div class="eval-head">
-            <span class="panel-kicker">EVAL</span>
+            <span class="panel-kicker">👁 X-RAY</span>
             <span id="eval-value" class="eval-value mono">0.0</span>
           </div>
-          <div id="eval-track" class="eval-track" title="Live evaluation (White top / Black bottom)">
+          <div id="eval-track" class="eval-track" title="X-Ray Stockfish eval (visible this turn only)">
             <div id="eval-fill" class="eval-fill" style="height: 50%"></div>
             <div class="eval-midline"></div>
           </div>
-          <div id="eval-tag" class="eval-tag mono">EVEN</div>
+          <div id="eval-tag" class="eval-tag mono">THIS TURN</div>
         </section>
 
         <section class="glass-panel captured-panel">
@@ -227,9 +286,9 @@
             <span id="spectator-count" class="pill-small mono">0 LIVE</span>
           </div>
           <div class="sfx-grid">
-            <button type="button" class="btn sfx-btn" data-sfx="vine_boom">💥<span>VINE BOOM</span></button>
-            <button type="button" class="btn sfx-btn" data-sfx="airhorn">📢<span>AIRHORN</span></button>
-            <button type="button" class="btn sfx-btn" data-sfx="cricket">🦗<span>CRICKET</span></button>
+            <button type="button" class="btn sfx-btn" data-sfx="vine_boom"><i data-lucide="zap"></i><span>VINE BOOM</span></button>
+            <button type="button" class="btn sfx-btn" data-sfx="airhorn"><i data-lucide="megaphone"></i><span>AIRHORN</span></button>
+            <button type="button" class="btn sfx-btn" data-sfx="cricket"><i data-lucide="volume-x"></i><span>CRICKET</span></button>
           </div>
         </section>
 
@@ -320,6 +379,10 @@
       </div>
     </div>
 
+    <script src="/static/vendor/gsap.min.js"></script>
+    <script src="/static/vendor/confetti.browser.min.js"></script>
+    <script src="/static/vendor/vanilla-tilt.min.js"></script>
+    <script src="/static/vendor/lucide.min.js"></script>
     <script src="/static/app.js"></script>
   </body>
 </html>

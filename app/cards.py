@@ -79,14 +79,14 @@ CARD_DECK: dict[CardId, CardDef] = {
         name="Bodyguard",
         family=CardFamily.SPACE,
         cost=2,
-        description="Give 1 non-King friendly piece a 1-turn capture shield.",
+        description="Shields 1 friendly piece until your next turn. Moving it breaks the shield.",
     ),
     CardId.SMOKE_BOMB: CardDef(
         id=CardId.SMOKE_BOMB,
         name="Smoke Bomb",
         family=CardFamily.VISION,
         cost=2,
-        description="Hide your last move from the opponent's UI for 1 turn.",
+        description="Hides your next move from the opponent. Checks clear the smoke.",
         trap_eligible=False,
     ),
     CardId.X_RAY: CardDef(
@@ -354,7 +354,7 @@ def is_move_allowed_by_effects(
                 )
                 if not other_escape_exists:
                     return True, None
-            return False, f"Piece on {defender_state.shielded_square} is shielded."
+            return False, "Piece is protected by Bodyguard"
 
     if actor_state.forced_piece_type is not None:
         matching_moves = [

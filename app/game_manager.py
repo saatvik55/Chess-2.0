@@ -81,6 +81,9 @@ class GameRoom:
     last_move_card_altered: bool = False
     last_turn_ply_count: int = 1
     card_played_this_turn: bool = False
+    smoke_pending_color: str | None = None
+    smoke_active_for: str | None = None
+    smoke_masked_fen: str | None = None
     connections: dict[str, WebSocket] = field(default_factory=dict)
     spectator_ids: set[str] = field(default_factory=set)
     sfx_last_sent: dict[str, float] = field(default_factory=dict)
@@ -138,13 +141,22 @@ class GameRoom:
         viewer_state = (
             self.players[viewer_color.value] if viewer_color is not None else None
         )
-        hide_last_move = bool(
+        is_smoked = bool(
+            viewer_color is not None
+            and viewer_color.value == self.smoke_active_for
+            and self.smoke_masked_fen is not None
+        )
+        hide_last_move = is_smoked or bool(
             viewer_state is not None and viewer_state.smoke_hidden_last_move
         )
 
         return {
             "room_id": self.room_id,
-            "fen": self.board.fen(),
+            "fen": (
+                self.smoke_masked_fen
+                if is_smoked and self.smoke_masked_fen is not None
+                else self.board.fen()
+            ),
             "turn": self.color_to_move().value,
             "turn_number": self.turn_number,
             "move_count": len(self.board.move_stack),
@@ -152,9 +164,14 @@ class GameRoom:
             "last_turn_ply_count": self.last_turn_ply_count,
             "card_played_this_turn": self.card_played_this_turn,
             "last_taxed_ply": self.last_taxed_ply,
-            "is_check": self.board.is_check(),
+            "is_check": False if is_smoked else self.board.is_check(),
             "is_game_over": self.board.is_game_over(),
             "last_move_uci": None if hide_last_move else self.last_move_uci,
+            "eval": None if is_smoked else self.last_move_eval,
+            "smoke_active": is_smoked,
+            "smoke_pending": self.smoke_pending_color is not None,
+            "smoke_pending_color": self.smoke_pending_color,
+            "smoke_active_for": self.smoke_active_for,
             "llm_calls_used": self.llm_calls_used,
             "players": players_view,
             "spectator_count": len(self.spectator_ids),
@@ -408,22 +425,54 @@ class GameManager:
                 room.board, move, actor_state, opponent_state
             )
             if not allowed:
-                if actor_state.smoke_hidden_last_move and room.last_move_uci:
-                    fog_to = chess.parse_square(room.last_move_uci[2:4])
-                    if move.to_square == fog_to or move.from_square == fog_to:
-                        room.players[actor_color.value] = actor_state.model_copy(
-                            update={"smoke_hidden_last_move": False}
-                        )
-                        await self.broadcast_state(room)
+                if (
+                    actor_color.value == room.smoke_active_for
+                    or actor_state.smoke_hidden_last_move
+                ):
+                    room.smoke_active_for = None
+                    room.smoke_masked_fen = None
+                    room.players[actor_color.value] = actor_state.model_copy(
+                        update={"smoke_hidden_last_move": False}
+                    )
+                    collision_msg = (
+                        "Smoke cleared! Your move collided with the hidden piece."
+                    )
+                    await self.broadcast(
+                        room,
+                        WSServerMessage(
+                            type=WSMessageType.SMOKE_REVEALED,
+                            room_id=room.room_id,
+                            payload={"reason": "collision", "message": collision_msg},
+                        ),
+                    )
+                    await self.broadcast_state(room)
+                    raise ValueError(collision_msg)
                 raise ValueError(reason or "Move blocked by active card effect.")
 
-            # 2. Validate legality & evaluate via python-chess + Stockfish.
+            # 2. Validate legality & evaluate via python-chess + Stockfish
+            #    (filter root_moves if a Bodyguard shield is active).
             next_turn = room.turn_number + 1
+            excl_before = (
+                chess.parse_square(opponent_state.shielded_square)
+                if opponent_state.shielded_square is not None
+                else None
+            )
+            excl_after = (
+                chess.parse_square(actor_state.shielded_square)
+                if (
+                    actor_state.shielded_square is not None
+                    and move.from_square
+                    != chess.parse_square(actor_state.shielded_square)
+                )
+                else None
+            )
             event = await self._engine.analyze_move(
                 room.board,
                 uci,
                 room_id=room.room_id,
                 turn_number=next_turn,
+                excluded_target_square=excl_before,
+                excluded_after_square=excl_after,
             )
 
             # 3. Commit move and track biggest choke for post-game poster.
@@ -448,13 +497,22 @@ class GameManager:
             prev_opp_momentum = opponent_state.momentum
 
             actor_state = clear_turn_effects(actor_state)
-            # Bodyguard check break: if a shielded piece gives check, break its shield.
-            if (
-                event.is_check
-                and actor_state.shielded_square is not None
-                and move.from_square == chess.parse_square(actor_state.shielded_square)
-            ):
-                actor_state = actor_state.model_copy(update={"shielded_square": None})
+            # Bodyguard anti-exploit:
+            # 1) Moving the shielded piece breaks its shield.
+            # 2) Direct or discovered check from the shielded piece breaks its shield.
+            shield_broken_msg: str | None = None
+            if actor_state.shielded_square is not None:
+                shield_sq = chess.parse_square(actor_state.shielded_square)
+                if move.from_square == shield_sq:
+                    actor_state = actor_state.model_copy(
+                        update={"shielded_square": None}
+                    )
+                    shield_broken_msg = "Shield broke — moving drops Bodyguard"
+                elif event.is_check and shield_sq in room.board.checkers():
+                    actor_state = actor_state.model_copy(
+                        update={"shielded_square": None}
+                    )
+                    shield_broken_msg = "Shield broke — check breaks Bodyguard"
 
             # Clear opponent's 1-turn bodyguard shield now that this move has passed it.
             opponent_state = opponent_state.model_copy(update={"shielded_square": None})
@@ -488,6 +546,33 @@ class GameManager:
             room.last_move_card_altered = False
             room.last_turn_ply_count = 1
             room.card_played_this_turn = False
+
+            # Smoke Bomb lifecycle: clear smoke after smoked player makes a valid move;
+            # activate smoke if the mover had smoke_pending_color set before moving.
+            smoke_revealed_payload: dict[str, Any] | None = None
+            if room.smoke_active_for == actor_color.value:
+                room.smoke_active_for = None
+                room.smoke_masked_fen = None
+                smoke_revealed_payload = {
+                    "reason": "move",
+                    "message": "Smoke cleared!",
+                }
+            if room.smoke_pending_color == actor_color.value:
+                room.smoke_pending_color = None
+                if event.is_check or event.is_game_over:
+                    opponent_state = opponent_state.model_copy(
+                        update={"smoke_hidden_last_move": False}
+                    )
+                    smoke_revealed_payload = {
+                        "reason": "check",
+                        "message": "Smoke cleared — checks cannot be hidden.",
+                    }
+                else:
+                    room.smoke_active_for = opponent_color.value
+                    room.smoke_masked_fen = event.fen_before
+                    opponent_state = opponent_state.model_copy(
+                        update={"smoke_hidden_last_move": True}
+                    )
 
             # 5. Check & trigger opponent's face-down trap automatically.
             trap_result_payload: dict[str, Any] | None = None
@@ -592,6 +677,28 @@ class GameManager:
 
             # Broadcast immediately so UI updates never stall.
             await self.broadcast_state(room)
+            if smoke_revealed_payload is not None:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.SMOKE_REVEALED,
+                        room_id=room.room_id,
+                        payload=smoke_revealed_payload,
+                    ),
+                )
+            if shield_broken_msg is not None:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.CARD_FIZZLED,
+                        room_id=room.room_id,
+                        payload={
+                            "card_id": CardId.BODYGUARD.value,
+                            "actor": actor_color.value,
+                            "message": shield_broken_msg,
+                        },
+                    ),
+                )
             if trap_result_payload is not None:
                 await self.broadcast(
                     room,
@@ -722,7 +829,26 @@ class GameManager:
             if card_id == CardId.DOUBLE_TAP:
                 room.last_move_card_altered = True
                 room.last_turn_ply_count = 2
+            if card_id == CardId.SMOKE_BOMB:
+                # Defer actual masking until the caster completes their chess move this turn.
+                room.smoke_pending_color = actor_color.value
+                next_opponent = next_opponent.model_copy(
+                    update={"smoke_hidden_last_move": False}
+                )
+                smoke_cleared_by_xray = False
+            elif card_id == CardId.X_RAY:
+                if room.smoke_active_for == actor_color.value:
+                    room.smoke_active_for = None
+                    room.smoke_masked_fen = None
+                    smoke_cleared_by_xray = True
+                else:
+                    smoke_cleared_by_xray = False
+            else:
+                smoke_cleared_by_xray = False
             if card_id == CardId.TAX_COLLECTOR:
+                room.smoke_pending_color = None
+                room.smoke_active_for = None
+                room.smoke_masked_fen = None
                 room.last_move_uci = (
                     room.board.peek().uci() if room.board.move_stack else None
                 )
@@ -741,14 +867,60 @@ class GameManager:
             room.players[opponent_color.value] = next_opponent
 
             await self.broadcast_state(room)
-            await self.broadcast(
-                room,
-                WSServerMessage(
+            if smoke_cleared_by_xray:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.SMOKE_REVEALED,
+                        room_id=room.room_id,
+                        payload={
+                            "reason": "x_ray",
+                            "message": "X-Ray pierced the Smoke Bomb!",
+                        },
+                    ),
+                )
+            if card_id == CardId.X_RAY:
+                # Keep X-Ray's Stockfish eval and revealed trap strictly private to the caster.
+                await self._send_to_player(
+                    room,
+                    player_id,
+                    WSServerMessage(
+                        type=WSMessageType.CARD_RESULT,
+                        room_id=room.room_id,
+                        payload=result.model_dump(mode="json"),
+                    ),
+                )
+                redacted = result.model_copy(
+                    update={
+                        "message": "Used X-Ray to scan the position!",
+                        "effect_data": {
+                            "cleared_smoke": result.effect_data.get(
+                                "cleared_smoke", False
+                            ),
+                            "cleared_gaslight": result.effect_data.get(
+                                "cleared_gaslight", True
+                            ),
+                        },
+                    }
+                )
+                redacted_msg = WSServerMessage(
                     type=WSMessageType.CARD_RESULT,
                     room_id=room.room_id,
-                    payload=result.model_dump(mode="json"),
-                ),
-            )
+                    payload=redacted.model_dump(mode="json"),
+                )
+                for conn_id, ws in list(room.connections.items()):
+                    if conn_id == player_id:
+                        continue
+                    await self._send_json(ws, redacted_msg)
+            else:
+                await self.broadcast(
+                    room,
+                    WSServerMessage(
+                        type=WSMessageType.CARD_RESULT,
+                        room_id=room.room_id,
+                        payload=result.model_dump(mode="json"),
+                    ),
+                )
             if card_id == CardId.TAX_COLLECTOR:
                 msg_type = (
                     WSMessageType.CARD_FIZZLED
@@ -917,6 +1089,9 @@ class GameManager:
             room.last_move_card_altered = False
             room.last_turn_ply_count = 1
             room.card_played_this_turn = False
+            room.smoke_pending_color = None
+            room.smoke_active_for = None
+            room.smoke_masked_fen = None
             self._commentator.reset_room(room.room_id)
 
             for side_key, old_state in room.players.items():

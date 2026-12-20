@@ -228,7 +228,7 @@ def test_bodyguard_blocks_capture_and_tax_collector_undoes() -> None:
         test_board, chess.Move.from_uci("d5e4"), black, white
     )
     assert allowed is False
-    assert reason is not None and "shielded" in reason.lower()
+    assert reason == "Piece is protected by Bodyguard"
 
     # Tax Collector undoes Black's d7d5 and forbids repeating it.
     undone_board, white, black, undo_res = play_card(
@@ -349,6 +349,31 @@ def test_bodyguard_bypassed_when_only_check_evasion() -> None:
     )
     assert allowed is True
     assert reason is None
+
+
+def test_engine_evaluate_board_filters_shielded_root_moves() -> None:
+    import asyncio
+
+    from app.engine import ChessEngine
+
+    captured_kwargs: dict[str, object] = {}
+
+    class FakeEngine:
+        async def analyse(self, _board: chess.Board, _limit: object, **kwargs: object):
+            captured_kwargs.update(kwargs)
+            return {}
+
+    eng = ChessEngine()
+    eng._engine = FakeEngine()  # type: ignore[assignment]
+
+    # Black pawn on d5 can capture White pawn on e4 (shielded).
+    board = chess.Board("4k3/8/8/3p4/4P3/8/8/4K3 b - - 0 1")
+    e4 = chess.parse_square("e4")
+    _ = asyncio.run(eng.evaluate_board(board, excluded_target_square=e4))
+
+    root_moves = captured_kwargs.get("root_moves")
+    assert isinstance(root_moves, list)
+    assert all(m.to_square != e4 for m in root_moves)
 
 
 def test_x_ray_clears_smoke_and_reveals_trap() -> None:

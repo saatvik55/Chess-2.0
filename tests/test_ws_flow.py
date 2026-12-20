@@ -259,6 +259,278 @@ def test_ws_one_card_per_turn_enforced() -> None:
         assert CardId.GASLIGHT_SIGNAL in room.players["white"].hand
 
 
+def test_ws_xray_eval_private_to_caster() -> None:
+    from app.main import manager
+    from app.models import CardId
+
+    room_id = "xray-private-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=b1&role=player&color=black"
+        ) as ws_black,
+    ):
+        _ = ws_white.receive_json()
+        _ = ws_white.receive_json()
+        _ = ws_black.receive_json()
+
+        room = manager.get_room(room_id)
+        assert room is not None
+        room.last_move_eval = 1.75
+        room.players["white"] = room.players["white"].model_copy(
+            update={"hand": [CardId.X_RAY], "momentum": 3}
+        )
+
+        ws_white.send_json({"type": "PLAY_CARD", "card_id": "x_ray"})
+
+        w_res = None
+        for _ in range(5):
+            msg = ws_white.receive_json()
+            if msg["type"] == "card_result":
+                w_res = msg["payload"]
+                break
+        b_res = None
+        for _ in range(5):
+            msg = ws_black.receive_json()
+            if msg["type"] == "card_result":
+                b_res = msg["payload"]
+                break
+
+        assert w_res is not None
+        assert b_res is not None
+        assert w_res["effect_data"]["revealed_eval"] == 1.75
+        assert "revealed_eval" not in b_res["effect_data"]
+        assert "revealed_trap" not in b_res["effect_data"]
+
+
+def _drain_until(ws, target_type: str, limit: int = 12):
+    for _ in range(limit):
+        msg = ws.receive_json()
+        if msg["type"] == target_type:
+            return msg
+    raise AssertionError(f"Did not receive {target_type} within {limit} messages")
+
+
+def test_ws_smoke_bomb_masks_fen_and_clears_on_valid_move() -> None:
+    from app.main import manager
+    from app.models import CardId
+
+    room_id = "smoke-mask-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=b1&role=player&color=black"
+        ) as ws_black,
+    ):
+        _ = ws_white.receive_json()
+        _ = ws_white.receive_json()
+        _ = ws_black.receive_json()
+
+        room = manager.get_room(room_id)
+        assert room is not None
+        fen_before = room.board.fen()
+        room.players["white"] = room.players["white"].model_copy(
+            update={"hand": [CardId.SMOKE_BOMB], "momentum": 3}
+        )
+
+        # White plays smoke_bomb, then moves e2e4.
+        ws_white.send_json({"type": "PLAY_CARD", "card_id": "smoke_bomb"})
+        _ = _drain_until(ws_white, "card_result")
+        _ = _drain_until(ws_black, "card_result")
+        assert room.smoke_pending_color == "white"
+
+        ws_white.send_json({"type": "MOVE", "uci": "e2e4"})
+        w_state = _drain_until(ws_white, "game_state")
+        b_state = _drain_until(ws_black, "game_state")
+
+        # Black sees masked FEN & smoke_active=True; White sees real FEN.
+        assert b_state["payload"]["fen"] == fen_before
+        assert b_state["payload"]["smoke_active"] is True
+        assert b_state["payload"]["last_move_uci"] is None
+        assert b_state["payload"]["eval"] is None
+        assert w_state["payload"]["fen"] == room.board.fen()
+        assert w_state["payload"]["smoke_active"] is False
+
+        # Black plays a valid move; smoke clears for the next turn.
+        ws_black.send_json({"type": "MOVE", "uci": "d7d5"})
+        _ = _drain_until(ws_black, "smoke_revealed")
+        assert room.smoke_active_for is None
+        assert room.smoke_masked_fen is None
+
+
+def test_ws_smoke_bomb_cancelled_by_check() -> None:
+    import chess
+
+    from app.main import manager
+    from app.models import CardId
+
+    room_id = "smoke-check-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=b1&role=player&color=black"
+        ) as ws_black,
+    ):
+        _ = ws_white.receive_json()
+        _ = ws_white.receive_json()
+        _ = ws_black.receive_json()
+
+        room = manager.get_room(room_id)
+        assert room is not None
+        room.board = chess.Board("4k3/8/8/8/8/8/8/4K2R w - - 0 1")
+        room.players["white"] = room.players["white"].model_copy(
+            update={"hand": [CardId.SMOKE_BOMB], "momentum": 3}
+        )
+
+        ws_white.send_json({"type": "PLAY_CARD", "card_id": "smoke_bomb"})
+        _ = _drain_until(ws_white, "card_result")
+        ws_white.send_json({"type": "MOVE", "uci": "h1h8"})
+        revealed = _drain_until(ws_black, "smoke_revealed")
+        assert revealed["payload"]["reason"] == "check"
+        assert (
+            revealed["payload"]["message"] == "Smoke cleared — checks cannot be hidden."
+        )
+        # Momentum NOT refunded: 3 - 2 (smoke_bomb) + 1 (move) = 2
+        assert room.players["white"].momentum == 2
+        assert room.smoke_active_for is None
+
+
+def test_ws_smoke_bomb_cleared_by_illegal_collision_and_keeps_turn() -> None:
+    import chess
+
+    from app.main import manager
+
+    room_id = "smoke-collision-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=b1&role=player&color=black"
+        ) as ws_black,
+    ):
+        _ = ws_white.receive_json()
+        _ = ws_white.receive_json()
+        _ = ws_black.receive_json()
+
+        room = manager.get_room(room_id)
+        assert room is not None
+        # Real board: White rook took Black's f7 pawn; Black still sees old FEN with f7 pawn.
+        old_fen = "4k3/5p2/8/8/8/8/8/4K2R w - - 0 1"
+        room.board = chess.Board("4k3/5R2/8/8/8/8/8/4K3 b - - 0 1")
+        room.smoke_active_for = "black"
+        room.smoke_masked_fen = old_fen
+
+        # Black tries to move the now-captured f7 pawn -> illegal collision!
+        ws_black.send_json({"type": "MOVE", "uci": "f7f5"})
+        revealed = _drain_until(ws_black, "smoke_revealed")
+        assert revealed["payload"]["reason"] == "collision"
+        assert room.smoke_active_for is None
+        assert room.smoke_masked_fen is None
+        assert room.color_to_move().value == "black"
+        real_state = _drain_until(ws_black, "game_state")
+        assert real_state["payload"]["fen"] == room.board.fen()
+
+
+def test_ws_smoke_bomb_cleared_by_xray() -> None:
+    from app.main import manager
+    from app.models import CardId
+
+    room_id = "smoke-xray-room"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=b1&role=player&color=black"
+        ) as ws_black,
+    ):
+        _ = ws_white.receive_json()
+        _ = ws_white.receive_json()
+        _ = ws_black.receive_json()
+
+        room = manager.get_room(room_id)
+        assert room is not None
+        room.board.push_uci("e2e4")
+        room.smoke_active_for = "black"
+        room.smoke_masked_fen = (
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        )
+        room.players["black"] = room.players["black"].model_copy(
+            update={"hand": [CardId.X_RAY], "momentum": 3}
+        )
+
+        ws_black.send_json({"type": "PLAY_CARD", "card_id": "x_ray"})
+        revealed = _drain_until(ws_black, "smoke_revealed")
+        assert revealed["payload"]["reason"] == "x_ray"
+        assert room.smoke_active_for is None
+        assert room.smoke_masked_fen is None
+
+
+def test_ws_bodyguard_breaks_on_move_and_discovered_check() -> None:
+    import chess
+
+    from app.main import manager
+    from app.models import CardId
+
+    # Case 1: Moving the shielded piece breaks its shield.
+    room_id = "bodyguard-move-break"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+    ):
+        _ = ws_white.receive_json()
+        room = manager.get_room(room_id)
+        assert room is not None
+        room.players["white"] = room.players["white"].model_copy(
+            update={"hand": [CardId.BODYGUARD], "momentum": 4}
+        )
+        ws_white.send_json(
+            {"type": "PLAY_CARD", "card_id": "bodyguard", "target_square": "e2"}
+        )
+        _ = _drain_until(ws_white, "card_result")
+        assert room.players["white"].shielded_square == "e2"
+
+        ws_white.send_json({"type": "MOVE", "uci": "e2e4"})
+        notice = _drain_until(ws_white, "card_fizzled")
+        assert "shield broke" in notice["payload"]["message"].lower()
+        assert room.players["white"].shielded_square is None
+
+    # Case 2: Discovered check from a shielded piece breaks its shield.
+    room_id_dc = "bodyguard-discovered-check"
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            f"/ws/{room_id_dc}?player_id=w1&role=player&color=white"
+        ) as ws_white,
+    ):
+        _ = ws_white.receive_json()
+        room = manager.get_room(room_id_dc)
+        assert room is not None
+        # White rook on e1 is shielded; moving White knight e4->f6 discovers check from Re1->Ke8.
+        room.board = chess.Board("4k3/8/8/8/4N3/8/8/4R2K w - - 0 1")
+        room.players["white"] = room.players["white"].model_copy(
+            update={"shielded_square": "e1", "momentum": 2}
+        )
+        ws_white.send_json({"type": "MOVE", "uci": "e4f6"})
+        _ = _drain_until(ws_white, "card_fizzled")
+        assert room.board.is_check()
+        assert room.players["white"].shielded_square is None
+
+
 @pytest.mark.skipif(
     importlib.util.find_spec("PIL") is None,
     reason="Pillow is not installed in this virtualenv",

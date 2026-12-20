@@ -61,14 +61,14 @@
       cost: 2,
       targeted: true,
       trapEligible: true,
-      desc: "1-turn capture shield on friendly piece.",
+      desc: "Shields 1 friendly piece until your next turn. Moving it breaks the shield.",
     },
     smoke_bomb: {
       name: "Smoke Bomb",
       family: "vision",
       cost: 2,
       trapEligible: false,
-      desc: "Obscure your last move in fog for 1 turn.",
+      desc: "Hides your next move from the opponent. Checks clear the smoke.",
     },
     x_ray: {
       name: "X-Ray",
@@ -141,6 +141,8 @@
   let pendingCardTarget = null;
   let prevSelfMomentum = null;
   let liveEvalWhite = 0.0;
+  let xrayActive = false;
+  let xrayTurnNumber = null;
 
   let activeDraft = null;
   let draftChosen = null;
@@ -188,6 +190,7 @@
     oppPips: $("opp-pips"),
     oppTrapSlot: $("opp-trap-slot"),
     oppTrapLabel: $("opp-trap-label"),
+    evalPanel: $("eval-panel"),
     evalValue: $("eval-value"),
     evalTrack: $("eval-track"),
     evalFill: $("eval-fill"),
@@ -236,6 +239,26 @@
     statCard: $("stat-card"),
     rematchBtn: $("rematch-btn"),
     posterLink: $("poster-link"),
+    spectatorBanner: $("spectator-banner"),
+    specTurnMeta: $("spec-turn-meta"),
+    specWhiteCard: $("spec-white-card"),
+    specWhiteTurn: $("spec-white-turn"),
+    specWhiteId: $("spec-white-id"),
+    specWhiteMom: $("spec-white-mom"),
+    specWhitePips: $("spec-white-pips"),
+    specWhiteHand: $("spec-white-hand"),
+    specWhiteTrap: $("spec-white-trap"),
+    specWhiteShield: $("spec-white-shield"),
+    specWhiteForced: $("spec-white-forced"),
+    specBlackCard: $("spec-black-card"),
+    specBlackTurn: $("spec-black-turn"),
+    specBlackId: $("spec-black-id"),
+    specBlackMom: $("spec-black-mom"),
+    specBlackPips: $("spec-black-pips"),
+    specBlackHand: $("spec-black-hand"),
+    specBlackTrap: $("spec-black-trap"),
+    specBlackShield: $("spec-black-shield"),
+    specBlackForced: $("spec-black-forced"),
   };
 
   function getOrCreatePlayerId() {
@@ -309,11 +332,62 @@
     }
   }
 
-  // -------- Juice Helpers --------
+  // -------- Juice Helpers (GSAP + canvas-confetti + VanillaTilt) --------
+  function fireConfetti(preset = "gold") {
+    if (typeof window.confetti !== "function") return;
+    if (preset === "victory") {
+      const end = Date.now() + 1800;
+      const colors = ["#f7d56e", "#d4af37", "#ffffff", "#34d399", "#22d3ee"];
+      (function frame() {
+        window.confetti({ particleCount: 5, angle: 60, spread: 65, origin: { x: 0, y: 0.65 }, colors });
+        window.confetti({ particleCount: 5, angle: 120, spread: 65, origin: { x: 1, y: 0.65 }, colors });
+        if (Date.now() < end) requestAnimationFrame(frame);
+      })();
+      return;
+    }
+    if (preset === "trap") {
+      window.confetti({
+        particleCount: 55,
+        spread: 85,
+        startVelocity: 38,
+        origin: { y: 0.52 },
+        colors: ["#f7d56e", "#ff4757", "#d4af37"],
+      });
+      return;
+    }
+    window.confetti({
+      particleCount: 38,
+      spread: 68,
+      startVelocity: 30,
+      origin: { y: 0.6 },
+      colors: ["#f7d56e", "#d4af37", "#34d399", "#22d3ee"],
+    });
+  }
+
+  function applyCardTilt(node) {
+    if (window.VanillaTilt && node) {
+      window.VanillaTilt.init(node, {
+        max: 11,
+        speed: 350,
+        glare: true,
+        "max-glare": 0.24,
+        scale: 1.03,
+      });
+    }
+  }
+
   function triggerShake(withRedVignette = false) {
-    el.arena.classList.remove("shake");
-    void el.arena.offsetWidth;
-    el.arena.classList.add("shake");
+    if (window.gsap) {
+      window.gsap.fromTo(
+        el.boardFrame,
+        { x: -9, rotation: -0.6 },
+        { x: 0, rotation: 0, duration: 0.48, ease: "elastic.out(1.2, 0.28)" }
+      );
+    } else {
+      el.arena.classList.remove("shake");
+      void el.arena.offsetWidth;
+      el.arena.classList.add("shake");
+    }
     if (withRedVignette) {
       clearTimeout(vignetteTimer);
       el.vignette.classList.add("active");
@@ -322,6 +396,7 @@
   }
 
   function glitchEvalBar() {
+    if (!xrayActive) return;
     el.evalTrack.classList.remove("glitch");
     void el.evalTrack.offsetWidth;
     el.evalTrack.classList.add("glitch");
@@ -330,6 +405,7 @@
     el.evalTag.textContent = "?? BLUNDER";
     el.evalFill.style.height = "12%";
     setTimeout(() => {
+      if (!xrayActive) return;
       el.evalValue.textContent = prevVal;
       updateEvalBar(liveEvalWhite);
     }, 1400);
@@ -343,6 +419,13 @@
     el.castName.textContent = def.name;
     el.castDesc.textContent = customDesc || def.desc;
     el.castBanner.classList.remove("hidden");
+    if (window.gsap) {
+      window.gsap.fromTo(
+        el.castBanner,
+        { y: -22, scale: 0.86, opacity: 0 },
+        { y: 0, scale: 1, opacity: 1, duration: 0.38, ease: "back.out(1.8)" }
+      );
+    }
     castTimer = setTimeout(() => el.castBanner.classList.add("hidden"), 2100);
   }
 
@@ -636,7 +719,9 @@
     const lastUci = gameState?.last_move_uci || null;
     const lastFrom = lastUci ? lastUci.slice(0, 2) : null;
     const lastTo = lastUci ? lastUci.slice(2, 4) : null;
-    const smokeFog = myColor !== null && Boolean(gameState?.players?.[myColor]?.smoke_hidden_last_move);
+    const smokeFog =
+      myColor !== null &&
+      Boolean(gameState?.smoke_active || gameState?.players?.[myColor]?.smoke_hidden_last_move);
 
     const whiteShield = gameState?.players?.white?.shielded_square || null;
     const blackShield = gameState?.players?.black?.shielded_square || null;
@@ -863,14 +948,14 @@
       }
 
       el.cardHand.appendChild(card);
+      if (!isSelected) applyCardTilt(card);
     });
   }
 
   function renderGameState() {
     if (!gameState) return;
     boardMap = parseFen(gameState.fen);
-    const matDiff = computeMaterialAndCaptured();
-    updateEvalBar(matDiff);
+    computeMaterialAndCaptured();
 
     const isSpectator = myColorKey() === null;
     const selfKey = myColorKey() || "white";
@@ -878,6 +963,68 @@
     const selfState = gameState.players[selfKey];
     const oppState = gameState.players[oppKey];
     const isMyTurn = !isSpectator && gameState.turn === selfKey && !gameState.is_game_over;
+
+    // X-Ray eval bar is visible ONLY to the caster and disappears once their turn ends.
+    if (
+      xrayActive &&
+      (!isMyTurn || gameState.turn_number !== xrayTurnNumber || gameState.is_game_over)
+    ) {
+      xrayActive = false;
+      xrayTurnNumber = null;
+    }
+    el.evalPanel.classList.toggle("hidden", !xrayActive);
+
+    // Toggle dedicated symmetric Spectator Broadcast Screen
+    el.arena.classList.toggle("spectator-mode", isSpectator);
+    el.spectatorBanner.classList.toggle("hidden", !isSpectator);
+    if (isSpectator) {
+      el.specTurnMeta.textContent = `MOVE ${gameState.turn_number}`;
+      const renderSpecSide = (sideKey, refs) => {
+        const s = gameState.players[sideKey];
+        const isTurn = gameState.turn === sideKey && !gameState.is_game_over;
+        refs.card.classList.toggle("active-turn", isTurn);
+        refs.turn.classList.toggle("hidden", !isTurn);
+        refs.id.textContent =
+          s.player_id && !s.player_id.startsWith("pending-")
+            ? s.player_id
+            : "Waiting for player…";
+        refs.mom.textContent = String(s.momentum || 0);
+        renderPips(refs.pips, s.momentum || 0, false);
+        const hCount = typeof s.hand_count === "number" ? s.hand_count : (s.hand?.length || 0);
+        refs.hand.textContent = `🃏 ${hCount}/3`;
+        const armed = Boolean(s.trap_view?.armed);
+        refs.trap.classList.toggle("trap-armed", armed);
+        refs.trap.textContent = armed ? "🂠 Trap Armed" : "🂠 No Trap";
+        refs.shield.classList.toggle("hidden", !s.shielded_square);
+        if (s.shielded_square) refs.shield.textContent = `🛡 ${s.shielded_square}`;
+        refs.forced.classList.toggle("hidden", !s.forced_piece_type);
+        if (s.forced_piece_type) {
+          refs.forced.textContent = `🎲 ${PIECE_TYPE_NAMES[s.forced_piece_type] || "Piece"}`;
+        }
+      };
+      renderSpecSide("white", {
+        card: el.specWhiteCard,
+        turn: el.specWhiteTurn,
+        id: el.specWhiteId,
+        mom: el.specWhiteMom,
+        pips: el.specWhitePips,
+        hand: el.specWhiteHand,
+        trap: el.specWhiteTrap,
+        shield: el.specWhiteShield,
+        forced: el.specWhiteForced,
+      });
+      renderSpecSide("black", {
+        card: el.specBlackCard,
+        turn: el.specBlackTurn,
+        id: el.specBlackId,
+        mom: el.specBlackMom,
+        pips: el.specBlackPips,
+        hand: el.specBlackHand,
+        trap: el.specBlackTrap,
+        shield: el.specBlackShield,
+        forced: el.specBlackForced,
+      });
+    }
 
     el.headerRoomCode.textContent = currentRoom;
     el.turnCounter.textContent = `Move ${gameState.turn_number}`;
@@ -968,8 +1115,23 @@
     el.selfShieldBadge.classList.toggle("hidden", !selfState.shielded_square);
     if (selfState.shielded_square) el.selfShieldBadge.textContent = `🛡 ${selfState.shielded_square}`;
 
-    const smokeActive = !isSpectator && Boolean(selfState.smoke_hidden_last_move);
+    const smokeActive =
+      !isSpectator && Boolean(gameState?.smoke_active || selfState.smoke_hidden_last_move);
+    el.boardFrame.classList.toggle("smoked", smokeActive);
     el.smokeBanner.classList.toggle("hidden", !smokeActive);
+    if (smokeActive) {
+      el.smokeBanner.textContent =
+        "SMOKE BOMB ACTIVE — Opponent's last move is hidden (Play X-Ray or move cautiously)";
+      if (xrayActive) {
+        el.evalPanel.classList.add("hidden");
+        xrayActive = false;
+      }
+    } else if (!isSpectator && gameState?.smoke_pending_color === myColorKey()) {
+      el.smokeBanner.textContent = "Smoke armed — avoid checks to keep it hidden";
+      el.smokeBanner.classList.remove("hidden");
+    } else if (gameState?.smoke_active_for && !isSpectator) {
+      el.turnBarText.textContent += " · 🌫 Smoke active on opponent";
+    }
     el.targetingBanner.classList.toggle("hidden", !pendingCardTarget);
     if (pendingCardTarget === "bait") {
       el.targetingBanner.innerHTML = '🪤 Click a friendly non-King piece to set as Bait <span>(Esc to cancel)</span>';
@@ -1012,6 +1174,10 @@
       if (!mine) return;
       selectedSquare = sq;
       legalTargets = computePseudoLegalTargets(sq);
+      if (gameState?.players?.[myColor]?.shielded_square === sq) {
+        el.forcedBanner.textContent = "⚠ Moving this piece will break its shield";
+        el.forcedBanner.classList.remove("hidden");
+      }
       renderBoard();
       return;
     }
@@ -1019,6 +1185,9 @@
     if (sq === selectedSquare) {
       selectedSquare = null;
       legalTargets.clear();
+      if (!gameState?.players?.[myColor]?.forced_piece_type && !gameState?.players?.[myColor]?.banned_move_uci) {
+        el.forcedBanner.classList.add("hidden");
+      }
       renderBoard();
       return;
     }
@@ -1026,6 +1195,12 @@
     if (mine) {
       selectedSquare = sq;
       legalTargets = computePseudoLegalTargets(sq);
+      if (gameState?.players?.[myColor]?.shielded_square === sq) {
+        el.forcedBanner.textContent = "⚠ Moving this piece will break its shield";
+        el.forcedBanner.classList.remove("hidden");
+      } else if (!gameState?.players?.[myColor]?.forced_piece_type && !gameState?.players?.[myColor]?.banned_move_uci) {
+        el.forcedBanner.classList.add("hidden");
+      }
       renderBoard();
       return;
     }
@@ -1088,6 +1263,7 @@
         updateDraftConfirmState();
       });
       el.draftOptions.appendChild(card);
+      applyCardTilt(card);
     }
 
     const selfKey = myColorKey();
@@ -1135,6 +1311,7 @@
     if (draftDiscard) payload.discard_card = draftDiscard;
     sendWS(payload);
     playSfx("card_play");
+    fireConfetti("gold");
     activeDraft = null;
     el.draftModal.classList.add("hidden");
   });
@@ -1203,6 +1380,7 @@
 
       case "bait_triggered":
         playSfx("trap");
+        fireConfetti("gold");
         if (p.owner === myColorKey()) spawnMomentumFloat(p.bonus || 2, "BAIT!");
         showCastBanner("bait", p.from_trap ? "BAIT TRAP SPRUNG" : "TOOK THE BAIT!", p.message);
         addCommentary("OFFICIAL REF", "BAIT!", p.message || "+2⚡ Momentum!", "hype", "BAIT +2⚡");
@@ -1213,11 +1391,24 @@
         playSfx("card_play");
         showCastBanner(p.card_id, `${(p.actor || "").toUpperCase()} PLAYED`, p.message);
         addLog(`${p.actor?.toUpperCase()}: ${p.message}`);
-        if (p.card_id === "x_ray") {
-          const ev = p.effect_data?.revealed_eval;
+        if (
+          p.card_id === "x_ray" &&
+          p.actor === myColorKey() &&
+          p.effect_data &&
+          "revealed_eval" in p.effect_data
+        ) {
+          const ev = p.effect_data.revealed_eval;
+          xrayActive = true;
+          xrayTurnNumber = gameState?.turn_number ?? 0;
+          el.evalPanel.classList.remove("hidden");
           if (typeof ev === "number") updateEvalBar(ev);
+          else {
+            el.evalValue.textContent = "—";
+            el.evalTag.textContent = "PENDING";
+            el.evalFill.style.height = "50%";
+          }
           const evText = ev === null || ev === undefined ? "pending" : Number(ev).toFixed(2);
-          const trapInfo = p.effect_data?.revealed_trap
+          const trapInfo = p.effect_data.revealed_trap
             ? `Trap: ${p.effect_data.revealed_trap.replace("_", " ").toUpperCase()}`
             : "No trap armed";
           addCommentary(currentPersona, "X-RAY", `Eval ${evText} · ${trapInfo}`, "hype", "X-RAY");
@@ -1226,6 +1417,22 @@
 
       case "tax_applied":
         addCommentary("OFFICIAL REF", "TAXED", p.message || "Last move rewound!", "blunder", "TAX COLLECTOR");
+        break;
+
+      case "smoke_revealed":
+        el.boardFrame.classList.add("smoke-clearing");
+        setTimeout(() => {
+          el.boardFrame.classList.remove("smoked", "smoke-clearing");
+        }, 420);
+        if (p.reason === "collision" || p.reason === "check" || p.reason === "x_ray") {
+          showCastBanner(
+            p.reason === "x_ray" ? "x_ray" : "smoke_bomb",
+            "SMOKE CLEARED",
+            p.message || "The fog has lifted!"
+          );
+          addCommentary("OFFICIAL REF", "SMOKE CLEARED", p.message || "The fog lifted!", "hype", "SMOKE");
+        }
+        addLog(`🌫 ${p.message || "Smoke cleared."}`);
         break;
 
       case "card_fizzled":
@@ -1237,6 +1444,7 @@
 
       case "trap_event": {
         playSfx("trap");
+        fireConfetti("trap");
         el.oppTrapSlot.classList.add("flipping");
         setTimeout(() => el.oppTrapSlot.classList.remove("flipping"), 650);
         const trapName = CARD_CATALOG[p.card_id]?.name || "SURPRISE!";
@@ -1301,6 +1509,7 @@
         el.posterLink.href = `/api/poster/${encodeURIComponent(currentRoom)}`;
         el.posterLink.setAttribute("download", `gilded-gambit-${currentRoom}.png`);
         el.gameoverModal.classList.remove("hidden");
+        fireConfetti("victory");
         addCommentary("OFFICIAL REF", "FINAL", `Game Over! Result: ${p.result || "complete"}.`, "hype", "GG");
         addLog(`Game Over: ${p.result || "complete"}`);
         break;
@@ -1407,7 +1616,8 @@
     el.headerRoomCode.textContent = currentRoom;
   }
 
-  // Initial board render behind lobby modal
+  // Initial board render behind lobby modal + hydrate Lucide icons
+  if (window.lucide) window.lucide.createIcons();
   boardMap = parseFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
   computeMaterialAndCaptured();
   renderBoard();

@@ -113,6 +113,7 @@ class WSMessageType(StrEnum):
     COMMENTARY = "commentary"
     BLUNDER_FLASH = "blunder_flash"
     SMOKE_MASK = "smoke_mask"
+    SMOKE_REVEALED = "smoke_revealed"
     XRAY_REVEAL = "xray_reveal"
     GAME_OVER = "game_over"
     ERROR = "error"

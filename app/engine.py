@@ -130,7 +130,12 @@ class ChessEngine:
         board = chess.Board(fen)
         return await self.evaluate_board(board)
 
-    async def evaluate_board(self, board: chess.Board) -> float:
+    async def evaluate_board(
+        self,
+        board: chess.Board,
+        *,
+        excluded_target_square: int | None = None,
+    ) -> float:
         """Evaluate a chess.Board from White's perspective (in pawns)."""
         if board.is_checkmate():
             # Side to move is checkmated.
@@ -149,7 +154,20 @@ class ChessEngine:
                     depth=self._depth,
                     time=self._time_limit,
                 )
-                info = await self._engine.analyse(board, limit)
+                if excluded_target_square is not None:
+                    allowed_moves = [
+                        m
+                        for m in board.legal_moves
+                        if m.to_square != excluded_target_square
+                    ]
+                    if allowed_moves:
+                        info = await self._engine.analyse(
+                            board, limit, root_moves=allowed_moves
+                        )
+                    else:
+                        info = await self._engine.analyse(board, limit)
+                else:
+                    info = await self._engine.analyse(board, limit)
                 score = info.get("score")
                 if isinstance(score, chess.engine.PovScore):
                     return _score_to_white_pawns(score)
@@ -183,6 +201,8 @@ class ChessEngine:
         *,
         room_id: str = "default",
         turn_number: int = 1,
+        excluded_target_square: int | None = None,
+        excluded_after_square: int | None = None,
     ) -> MoveEvent:
         """Validate a move via python-chess and return a Stockfish-evaluated MoveEvent."""
         move = chess.Move.from_uci(uci)
@@ -204,8 +224,14 @@ class ChessEngine:
         fen_after = board_after.fen()
 
         if self._engine is not None:
-            eval_before = await self.evaluate_board(board_before)
-            eval_after = await self.evaluate_board(board_after)
+            eval_before = await self.evaluate_board(
+                board_before,
+                excluded_target_square=excluded_target_square,
+            )
+            eval_after = await self.evaluate_board(
+                board_after,
+                excluded_target_square=excluded_after_square,
+            )
         else:
             eval_before = _material_eval_white(board_before)
             eval_after = _material_eval_white(board_after)
